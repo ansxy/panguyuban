@@ -1,4 +1,13 @@
 import { useState } from "react";
+import {
+  MODE_STORAGE_KEY,
+  ONBOARDED_STORAGE_KEY,
+  OVERVIEW_WIDGETS_STORAGE_KEY,
+  type OverviewWidgetKey,
+  parseOverviewWidgets,
+  parseWorkspaceMode,
+  type WorkspaceMode,
+} from "./workspace_mode";
 
 export type FeatureKey = "tickets" | "prs" | "agents" | "meetings" | "prototypes" | "design" | "requests" | "memory";
 
@@ -42,10 +51,13 @@ function load(): Record<FeatureKey, boolean> {
 }
 
 /** Which features are on (all, by default), remembered on this machine. */
-export function useFeatures(): [Record<FeatureKey, boolean>, (key: FeatureKey, on: boolean) => void] {
+export function useFeatures(): [
+  Record<FeatureKey, boolean>,
+  (key: FeatureKey, on: boolean) => void,
+  (next: Record<FeatureKey, boolean>) => void,
+] {
   const [features, setFeatures] = useState(load);
-  function set(key: FeatureKey, on: boolean) {
-    const next = { ...features, [key]: on };
+  function apply(next: Record<FeatureKey, boolean>) {
     setFeatures(next);
     try {
       localStorage.setItem(KEY, JSON.stringify(next));
@@ -53,5 +65,76 @@ export function useFeatures(): [Record<FeatureKey, boolean>, (key: FeatureKey, o
       // storage unavailable: the choice lasts until the app closes
     }
   }
-  return [features, set];
+  function set(key: FeatureKey, on: boolean) {
+    apply({ ...features, [key]: on });
+  }
+  return [features, set, apply];
+}
+
+function readStorage(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // storage unavailable: the choice lasts until the app closes
+  }
+}
+
+/** Workspace mode (Developer vs. Non-Developer) and first-launch onboarding flag. */
+export function useWorkspaceMode() {
+  const [mode, setModeState] = useState<WorkspaceMode>(() =>
+    parseWorkspaceMode(readStorage(MODE_STORAGE_KEY))
+  );
+  const [onboarded, setOnboarded] = useState<boolean>(
+    () => readStorage(ONBOARDED_STORAGE_KEY) === "true"
+  );
+
+  function setMode(next: WorkspaceMode) {
+    setModeState(next);
+    writeStorage(MODE_STORAGE_KEY, next);
+  }
+
+  function completeOnboarding(next: WorkspaceMode) {
+    setMode(next);
+    setOnboarded(true);
+    writeStorage(ONBOARDED_STORAGE_KEY, "true");
+  }
+
+  function markAutoOnboarded() {
+    setOnboarded(true);
+    writeStorage(ONBOARDED_STORAGE_KEY, "true");
+  }
+
+  return { mode, onboarded, setMode, completeOnboarding, markAutoOnboarded };
+}
+
+/** Which widgets appear on Overview, stored separately from global feature switches. */
+export function useOverviewWidgets(
+  mode: WorkspaceMode
+): [
+  Record<OverviewWidgetKey, boolean>,
+  (key: OverviewWidgetKey, on: boolean) => void,
+  (next: Record<OverviewWidgetKey, boolean>) => void,
+] {
+  const [widgets, setWidgets] = useState<Record<OverviewWidgetKey, boolean>>(() =>
+    parseOverviewWidgets(readStorage(OVERVIEW_WIDGETS_STORAGE_KEY), mode)
+  );
+
+  function apply(next: Record<OverviewWidgetKey, boolean>) {
+    setWidgets(next);
+    writeStorage(OVERVIEW_WIDGETS_STORAGE_KEY, JSON.stringify(next));
+  }
+
+  function toggle(key: OverviewWidgetKey, on: boolean) {
+    apply({ ...widgets, [key]: on });
+  }
+
+  return [widgets, toggle, apply];
 }

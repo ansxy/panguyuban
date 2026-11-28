@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import {
+  availableOverviewWidgets,
+  defaultOverviewWidgets,
+  isFeatureAllowedInMode,
+  parseOverviewWidgets,
+  parseWorkspaceMode,
+  presetFeaturesForMode,
+  shouldAutoOnboard,
+  visibleOverviewWidgets,
+} from "./workspace_mode.ts";
+
+// Mode presets match spec.
+assert.deepEqual(presetFeaturesForMode("developer"), {
+  tickets: true,
+  prs: true,
+  agents: true,
+  meetings: true,
+  prototypes: true,
+  design: true,
+  requests: true,
+  memory: true,
+});
+assert.deepEqual(presetFeaturesForMode("non-developer"), {
+  tickets: true,
+  prs: false,
+  agents: false,
+  meetings: true,
+  prototypes: true,
+  design: true,
+  requests: false,
+  memory: false,
+});
+
+// Mode feature allowance.
+assert.equal(isFeatureAllowedInMode("prs", "non-developer"), false);
+assert.equal(isFeatureAllowedInMode("agents", "non-developer"), false);
+assert.equal(isFeatureAllowedInMode("requests", "non-developer"), false);
+assert.equal(isFeatureAllowedInMode("memory", "non-developer"), false);
+assert.equal(isFeatureAllowedInMode("prototypes", "non-developer"), true);
+assert.equal(isFeatureAllowedInMode("tickets", "non-developer"), true);
+assert.equal(isFeatureAllowedInMode("prs", "developer"), true);
+
+// Overview widgets per mode.
+assert.deepEqual(
+  availableOverviewWidgets("non-developer").map((w) => w.key),
+  ["meetings", "prototypes", "tickets"]
+);
+assert.deepEqual(
+  availableOverviewWidgets("developer").map((w) => w.key),
+  ["meetings", "prototypes", "tickets", "agents", "reviewPrs", "mergePrs"]
+);
+
+// Visible widgets require mode allowance + feature ON + widget pref ON.
+const nonDevFeatures = presetFeaturesForMode("non-developer");
+const nonDevPrefs = defaultOverviewWidgets("non-developer");
+assert.deepEqual(
+  visibleOverviewWidgets("non-developer", nonDevFeatures, nonDevPrefs),
+  ["meetings", "prototypes", "tickets"]
+);
+// Switching Non-Developer -> Developer using saved non-dev widget defaults shows dev cards immediately.
+assert.deepEqual(
+  visibleOverviewWidgets("developer", presetFeaturesForMode("developer"), nonDevPrefs),
+  ["meetings", "prototypes", "tickets", "agents", "reviewPrs", "mergePrs"]
+);
+assert.deepEqual(
+  visibleOverviewWidgets(
+    "non-developer",
+    { ...nonDevFeatures, tickets: false },
+    { ...nonDevPrefs, prototypes: false }
+  ),
+  ["meetings"]
+);
+assert.deepEqual(
+  visibleOverviewWidgets(
+    "non-developer",
+    { ...nonDevFeatures, meetings: false, prototypes: false, tickets: false },
+    nonDevPrefs
+  ),
+  []
+);
+
+// Existing-user auto-onboarding migration.
+assert.equal(
+  shouldAutoOnboard({
+    onboardedRaw: null,
+    hasStoredFeatures: false,
+    hasStoredLayout: false,
+    hasConfiguredWorkspace: false,
+  }),
+  false
+);
+assert.equal(
+  shouldAutoOnboard({
+    onboardedRaw: null,
+    hasStoredFeatures: true,
+    hasStoredLayout: false,
+    hasConfiguredWorkspace: false,
+  }),
+  true
+);
+assert.equal(
+  shouldAutoOnboard({
+    onboardedRaw: null,
+    hasStoredFeatures: false,
+    hasStoredLayout: true,
+    hasConfiguredWorkspace: false,
+  }),
+  true
+);
+assert.equal(
+  shouldAutoOnboard({
+    onboardedRaw: null,
+    hasStoredFeatures: false,
+    hasStoredLayout: false,
+    hasConfiguredWorkspace: true,
+  }),
+  true
+);
+assert.equal(
+  shouldAutoOnboard({
+    onboardedRaw: "true",
+    hasStoredFeatures: false,
+    hasStoredLayout: false,
+    hasConfiguredWorkspace: false,
+  }),
+  false
+);
+
+// Corrupt / unknown localStorage values fall back safely.
+for (const bad of [null, "", "admin", "{}"]) {
+  assert.equal(parseWorkspaceMode(bad), "developer");
+}
+assert.equal(parseWorkspaceMode("non-developer"), "non-developer");
+assert.deepEqual(
+  parseOverviewWidgets("{bad json", "non-developer"),
+  defaultOverviewWidgets("non-developer")
+);
+assert.deepEqual(
+  parseOverviewWidgets(JSON.stringify({ meetings: false, agents: false }), "non-developer"),
+  { ...defaultOverviewWidgets("non-developer"), meetings: false, agents: false }
+);
+
+console.log("workspace_mode: ok");

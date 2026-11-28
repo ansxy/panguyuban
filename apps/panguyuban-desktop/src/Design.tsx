@@ -136,7 +136,7 @@ export function DesignView({ builder }: { builder: Builder }) {
   // Elements already seen, so a shape that just appeared counts as freshly drawn.
   const known = useRef(new Set<string>());
   const [request, setRequest] = useState("");
-  const [sent, setSent] = useState("");
+  const [lastAsk, setLastAsk] = useState("");
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [mermaid, setMermaid] = useState(SAMPLE_MERMAID);
   const [error, setError] = useState("");
@@ -168,7 +168,7 @@ export function DesignView({ builder }: { builder: Builder }) {
       `On ${where}, the part I circled${picked.text ? ` ("${picked.text}")` : ""}: ${request.trim()}` +
       (picked.html ? `\n\nThe circled element:\n${picked.html}` : "");
     builder.updateById(project.id, (p) => userSays(p, text));
-    setSent(request.trim());
+    setLastAsk(request.trim());
     setRequest("");
     dismiss();
   }
@@ -223,7 +223,7 @@ export function DesignView({ builder }: { builder: Builder }) {
         {error && <span className="design-error">{error}</span>}
       </div>
       {project?.designPending ? (
-        <span className="field-help design-status">The agent is changing the prototype{sent ? `: ${sent}` : ""}…</span>
+        <span className="field-help design-status">The agent is changing the prototype{lastAsk ? `: ${lastAsk}` : ""}…</span>
       ) : project?.agentError ? (
         <span className="design-error design-status">{project.agentError}</span>
       ) : null}
@@ -309,7 +309,7 @@ export function DesignView({ builder }: { builder: Builder }) {
                 data-frame={el.id}
                 sandbox="allow-scripts allow-forms"
                 srcDoc={el.link === PREFIX ? lockedDesign(html + PICK) : oneStep(html, el.link.slice(PREFIX.length))}
-                style={{ width: "100%", height: "100%", border: 0, background: "#fff" }}
+                style={{ width: "100%", height: "100%", border: 0, background: "var(--color-canvas-light)" }}
               />
             ) : null
           }

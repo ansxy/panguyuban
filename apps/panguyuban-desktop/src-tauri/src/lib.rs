@@ -17,6 +17,7 @@ mod cli_link {
 mod http;
 mod memory;
 mod provider;
+mod roster;
 mod spaces;
 mod terminal;
 
@@ -179,6 +180,10 @@ impl DesktopController {
     }
 
     pub fn build_workflow_service(&self) -> Result<WorkflowService, CoreError> {
+        self.build_workflow_service_at(None)
+    }
+
+    pub fn build_workflow_service_at(&self, repo_path: Option<&str>) -> Result<WorkflowService, CoreError> {
         let cfg = self.store.get_config()?;
         let issue_provider: Arc<dyn IssueProvider> = match &self.issue_provider {
             Some(p) => p.clone(),
@@ -201,11 +206,16 @@ impl DesktopController {
             Some(p) => p.clone(),
             None => {
                 let github_token = self.resolve_github_token().unwrap_or_default();
+                let local_repo_path = repo_path
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(terminal::expand_home)
+                    .unwrap_or_else(|| terminal::expand_home(&cfg.local_repo_path));
                 Arc::new(GithubProvider::new(GithubConfig {
                     api_url: cfg.github_api_url,
                     repo: cfg.github_repo,
                     token: github_token,
-                    local_repo_path: PathBuf::from(cfg.local_repo_path),
+                    local_repo_path,
                 }))
             }
         };
@@ -270,8 +280,16 @@ impl DesktopController {
     }
 
     pub async fn execute_start_ticket_branch(&self, ticket_key: &str) -> Result<String, CoreError> {
+        self.execute_start_ticket_branch_at(ticket_key, None).await
+    }
+
+    pub async fn execute_start_ticket_branch_at(
+        &self,
+        ticket_key: &str,
+        repo_path: Option<&str>,
+    ) -> Result<String, CoreError> {
         if self.has_live_providers() {
-            let svc = self.build_workflow_service()?;
+            let svc = self.build_workflow_service_at(repo_path)?;
             let branch = svc.start_ticket_branch(ticket_key).await?;
             let _ = self.transition_cached_ticket(ticket_key, TicketState::InProgress);
             return Ok(branch);
@@ -531,9 +549,10 @@ async fn get_pr_diff(
 async fn start_ticket_branch(
     state: tauri::State<'_, DesktopController>,
     ticket_key: String,
+    repo_path: Option<String>,
 ) -> Result<String, String> {
     state
-        .execute_start_ticket_branch(&ticket_key)
+        .execute_start_ticket_branch_at(&ticket_key, repo_path.as_deref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -840,7 +859,7 @@ async fn space_status(paths: Vec<String>) -> Result<Vec<spaces::SpaceStatus>, St
 /// Only the documents the UI keeps in the database.
 fn check_app_data_key(key: &str) -> Result<(), String> {
     match key {
-        "builder" | "requests" | "memory" | "handoffs" | "providers" => Ok(()),
+        "builder" | "requests" | "memory" | "handoffs" | "providers" | "roster" => Ok(()),
         _ => Err(format!("unknown app data key: {key}")),
     }
 }
@@ -904,6 +923,30 @@ async fn memory_remove(target: String) -> Result<memory::TargetStatus, String> {
 #[tauri::command]
 async fn agent_clis() -> Result<Vec<memory::AgentCli>, String> {
     tokio::task::spawn_blocking(memory::agent_clis).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn roster_status(spec: roster::RosterSpec) -> Result<Vec<roster::RosterTargetStatus>, String> {
+    tokio::task::spawn_blocking(move || roster::status(&spec))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn roster_sync(
+    spec: roster::RosterSpec,
+    targets: Vec<String>,
+) -> Result<Vec<roster::RosterTargetStatus>, String> {
+    tokio::task::spawn_blocking(move || roster::sync(&spec, &targets))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn roster_remove(slug: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || roster::remove(&slug))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1028,6 +1071,9 @@ pub fn run() {
             memory_sync,
             memory_remove,
             agent_clis,
+            roster_status,
+            roster_sync,
+            roster_remove,
             save_workspace_config
         ])
         .run(tauri::generate_context!())

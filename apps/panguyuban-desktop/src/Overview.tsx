@@ -1,37 +1,98 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AgentSession, CalendarEvent, calendarEvents, folderList, openMeeting, PullRequest, Ticket } from "./api";
 import { duration, useNow } from "./Agents";
+import { type Project, stagesFor } from "./builder_flow";
 import type { FeatureKey } from "./features";
+import {
+  addTicketFolder,
+  foldersForTicket,
+  formatTicketContext,
+  parseTicketFolders,
+  promoteTicketFolder,
+  removeTicketFolder,
+  type TicketFolderMap,
+} from "./ticket_folders";
+import { Icon } from "./ui";
+import {
+  availableOverviewWidgets,
+  defaultOverviewWidgets,
+  type OverviewWidgetKey,
+  visibleOverviewWidgets,
+  type WorkspaceMode,
+} from "./workspace_mode";
 
 const DAY_MS = 86_400_000;
 const CALENDAR_POLL_MS = 5 * 60_000;
 
-/** Home: today's meetings and calendar beside what needs you across tickets, PRs and agents. */
+/** Home: today's meetings and calendar beside what needs you across tickets, PRs, prototypes and agents. */
 export function OverviewView(props: {
+  mode?: WorkspaceMode;
   features: Record<FeatureKey, boolean>;
+  widgets?: Record<OverviewWidgetKey, boolean>;
+  onToggleWidget?: (key: OverviewWidgetKey, on: boolean) => void;
   myActiveTickets: Ticket[];
   reviewPrs: PullRequest[];
   mergePrs: PullRequest[];
   agents: AgentSession[];
+  prototypes?: Project[];
   /** `~`-relative folders the user works in (spaces, agents, configured repo). */
   knownFolders: string[];
   onOpenInTerminal: (folder: string) => void;
   onOpenTicket: (key: string) => void;
   onOpenPr: (pr: PullRequest, view: "review" | "merge") => void;
   onOpenAgent: (sessionId: string) => void;
+  onOpenPrototype?: (id: string) => void;
+  onNewPrototype?: () => void;
+  onOpenSettings?: () => void;
+  ticketFolders: TicketFolderMap;
+  onSetBaseFolder: (ticketKey: string, folder: string) => void;
+  refreshButton?: React.ReactNode;
 }) {
   const { myActiveTickets, reviewPrs, mergePrs } = props;
-  const now = useNow(30_000);
+  const mode: WorkspaceMode = props.mode ?? "developer";
+  const isDev = mode === "developer";
+  const widgets = props.widgets ?? defaultOverviewWidgets(mode);
   const { features } = props;
-  const cal = useCalendar(features.meetings);
-  const folders = useProjectFolders(props.knownFolders);
-  const [ticketFolders, setTicketFolder] = useTicketFolders();
+  const visible = new Set(visibleOverviewWidgets(mode, features, widgets));
+  const modeWidgets = availableOverviewWidgets(mode);
+  const allFeaturesOff = modeWidgets.every((w) => !features[w.feature]);
+
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  const customizeRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!customizeOpen) return;
+    function onPointerDown(e: MouseEvent) {
+      if (customizeRef.current && !customizeRef.current.contains(e.target as Node)) {
+        setCustomizeOpen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setCustomizeOpen(false);
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [customizeOpen]);
+
+  const now = useNow(30_000);
+  const showMeetings = visible.has("meetings");
+  const cal = useCalendar(showMeetings);
+  const folders = useProjectFolders(isDev ? props.knownFolders : []);
   // Waiting first: those are the ones blocked on you.
   const liveAgents = props.agents
     .filter((a) => a.status !== "idle")
     .sort((a, b) => Number(b.status === "waiting") - Number(a.status === "waiting"));
   const waiting = liveAgents.filter((a) => a.status === "waiting").length;
-  const anyCard = features.agents || features.prs || features.tickets;
+  const recentPrototypes = (props.prototypes ?? []).slice(0, 5);
+  const anyCard =
+    visible.has("agents") ||
+    visible.has("reviewPrs") ||
+    visible.has("mergePrs") ||
+    visible.has("tickets") ||
+    visible.has("prototypes");
   const meetingsLeft = (cal.byDay.get(dayKey(new Date(now))) ?? []).filter((e) => !e.all_day && e.end_ms > now).length;
 
   return (
@@ -43,72 +104,177 @@ export function OverviewView(props: {
           </span>
           <h1>{greeting(now)}</h1>
         </div>
-        {features.meetings && (
-          <span className="lead overview-summary">
-            {meetingsLeft ? `${meetingsLeft} meeting${meetingsLeft === 1 ? "" : "s"} left today` : "No more meetings today"}
-          </span>
-        )}
+        <div className="pane-tools">
+          {showMeetings && (
+            <span className="lead overview-summary">
+              {meetingsLeft ? `${meetingsLeft} meeting${meetingsLeft === 1 ? "" : "s"} left today` : "No more meetings today"}
+            </span>
+          )}
+          {props.onToggleWidget && (
+            <div className="overview-customize-wrap" ref={customizeRef}>
+              <button
+                type="button"
+                className="btn"
+                aria-expanded={customizeOpen}
+                aria-haspopup="true"
+                onClick={() => setCustomizeOpen((o) => !o)}
+              >
+                Customize
+              </button>
+              {customizeOpen && (
+                <div className="overview-customize" role="dialog" aria-label="Customize overview">
+                  <div className="overview-customize-head">
+                    <span className="field-label">Overview widgets</span>
+                  </div>
+                  <ul className="overview-customize-list">
+                    {modeWidgets.map((w) => {
+                      const featureOn = features[w.feature];
+                      const checked = featureOn && widgets[w.key] !== false;
+                      return (
+                        <li key={w.key} className="overview-customize-row">
+                          <button
+                            type="button"
+                            role="switch"
+                            className="switch"
+                            aria-checked={checked}
+                            aria-label={w.label}
+                            disabled={!featureOn}
+                            onClick={() => props.onToggleWidget?.(w.key, !checked)}
+                          />
+                          <div className="overview-customize-text">
+                            <span>{w.label}</span>
+                            {!featureOn && <span className="overview-customize-note">Off in Settings</span>}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+          {props.refreshButton}
+        </div>
       </div>
 
-      <div className="overview-layout" data-no-rail={!features.meetings || undefined}>
+      {visible.size === 0 ? (
+        <div className="overview-empty">
+          <h2>Your Overview is clear</h2>
+          <p className="lead">
+            {allFeaturesOff
+              ? "All sections for this mode are turned off in Settings."
+              : "Pick which widgets you want to see here."}
+          </p>
+          <div className="overview-empty-actions">
+            {props.onToggleWidget && !allFeaturesOff && (
+              <button type="button" className="btn btn--primary" onClick={() => setCustomizeOpen(true)}>
+                Customize overview
+              </button>
+            )}
+            {props.onOpenSettings && allFeaturesOff && (
+              <button type="button" className="btn btn--primary" onClick={props.onOpenSettings}>
+                Open Settings
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+      <div className="overview-layout" data-no-rail={!showMeetings || undefined}>
         <div className="overview-main">
-          {features.meetings && <MeetingNow events={cal.events} error={cal.error} now={now} />}
+          {showMeetings && <MeetingNow events={cal.events} error={cal.error} now={now} />}
 
           {anyCard && (
           <div className="overview-grid">
-            {features.agents && (
+            {visible.has("agents") && (
             <Card title="Agents" alert={waiting > 0} empty="No agents working">
               {liveAgents.map((a) => (
                 <Row
                   key={a.session_id}
                   id={a.name}
                   chip={a.status === "waiting" ? "Needs you" : undefined}
-                  bad={a.status === "waiting"}
+                  person={a.status === "waiting"}
                   title={a.cwd}
                   onOpen={() => props.onOpenAgent(a.session_id)}
                 />
               ))}
             </Card>
             )}
-            {features.prs && (
+            {visible.has("reviewPrs") && (
             <Card title="Review requested" empty="No reviews waiting">
               {reviewPrs.map((p) => (
                 <PrRow key={`${p.repo}#${p.number}`} pr={p} onOpen={() => props.onOpenPr(p, "review")} />
               ))}
             </Card>
             )}
-            {features.tickets && (
+            {visible.has("prototypes") && (
+            <Card
+              title="Recent prototypes"
+              empty="No prototypes yet"
+              action={
+                props.onNewPrototype ? (
+                  <button type="button" className="btn" onClick={props.onNewPrototype}>
+                    New prototype
+                  </button>
+                ) : undefined
+              }
+            >
+              {recentPrototypes.map((p) => {
+                const stageLabel =
+                  p.stage === "done"
+                    ? "Done"
+                    : (stagesFor(p).find((s) => s.key === p.stage)?.label ?? p.stage);
+                return (
+                  <Row
+                    key={p.id}
+                    id={stageLabel}
+                    title={p.name || "Untitled prototype"}
+                    onOpen={() => props.onOpenPrototype?.(p.id)}
+                  />
+                );
+              })}
+            </Card>
+            )}
+            {visible.has("tickets") && (
             <Card title="My tickets in progress" empty="Nothing in progress">
               {myActiveTickets.map((t) => {
-                const folder = ticketFolders[t.key] ?? ticketFolders[LAST_FOLDER] ?? "";
+                const picked = foldersForTicket(props.ticketFolders, t.key);
+                const folder = picked[0] ?? "";
                 return (
                   <Row key={t.key} id={t.key} chip={t.state === "InReview" ? "In review" : undefined} title={t.title} onOpen={() => props.onOpenTicket(t.key)}>
+                    {isDev && (
                     <div className="ticket-terminal">
                       <FolderPicker
                         id={`project-${t.key}`}
                         label={`Project for ${t.key}`}
                         value={folder}
                         options={[...new Set([folder, ...folders])].filter(Boolean)}
-                        onChange={(f) => setTicketFolder(t.key, f)}
+                        onChange={(f) => props.onSetBaseFolder(t.key, f)}
                       />
+                      {picked.length > 1 && (
+                        <span className="chip chip--instrument" title={`Related: ${picked.slice(1).join(", ")}`}>
+                          +{picked.length - 1}
+                        </span>
+                      )}
                       <button
                         type="button"
                         className="btn"
                         disabled={!folder}
                         onClick={() => {
-                          setTicketFolder(t.key, folder);
+                          props.onSetBaseFolder(t.key, folder);
+                          void navigator.clipboard?.writeText(formatTicketContext(t, picked.length ? picked : [folder])).catch(() => {});
                           props.onOpenInTerminal(folder);
                         }}
                       >
                         Open in terminal
                       </button>
                     </div>
+                    )}
                   </Row>
                 );
               })}
             </Card>
             )}
-            {features.prs && (
+            {visible.has("mergePrs") && (
             <Card title="Ready to merge" empty="Nothing approved yet">
               {mergePrs.map((p) => (
                 <PrRow key={`${p.repo}#${p.number}`} pr={p} onOpen={() => props.onOpenPr(p, "merge")} />
@@ -119,13 +285,14 @@ export function OverviewView(props: {
           )}
         </div>
 
-        {features.meetings && (
+        {showMeetings && (
           <aside className="overview-rail" aria-label="Calendar">
             <MonthCalendar cal={cal} now={now} />
             <Agenda day={cal.selected} events={cal.byDay.get(dayKey(cal.selected)) ?? []} now={now} />
           </aside>
         )}
       </div>
+      )}
     </section>
   );
 }
@@ -191,7 +358,7 @@ function MeetingNow({ events, error, now }: { events: CalendarEvent[]; error: st
   if (error) {
     return (
       <div className="meeting-card" data-state="empty">
-        <span className="meeting-eyebrow">Meetings</span>
+        <h2>Meetings</h2>
         <p className="lead">{error}</p>
       </div>
     );
@@ -199,7 +366,6 @@ function MeetingNow({ events, error, now }: { events: CalendarEvent[]; error: st
   if (!shown) {
     return (
       <div className="meeting-card" data-state="empty">
-        <span className="meeting-eyebrow">Meetings</span>
         <h2>No more meetings today</h2>
         <p className="lead">The rest of the day is clear for focus work.</p>
       </div>
@@ -208,10 +374,10 @@ function MeetingNow({ events, error, now }: { events: CalendarEvent[]; error: st
   return (
     <div className="meeting-card" data-state={current ? "now" : "next"}>
       <div className="meeting-top">
-        <span className="meeting-eyebrow">
+        <span className="meeting-status" role="status">
           {current
-            ? `Now · ${duration(current.end_ms - now)} left`
-            : `Up next · in ${duration(shown.start_ms - now)}`}
+            ? `Now, ${duration(current.end_ms - now)} left`
+            : `Up next in ${duration(shown.start_ms - now)}`}
         </span>
         {shown.join_url && (
           <button type="button" className="btn btn--primary" onClick={() => void openMeeting(shown.join_url!)}>
@@ -222,8 +388,8 @@ function MeetingNow({ events, error, now }: { events: CalendarEvent[]; error: st
       <h2>{shown.title}</h2>
       <span className="measured-ink">
         {timeRange(shown)}
-        {shown.location && !shown.location.startsWith("http") ? ` · ${shown.location}` : ""}
-        {shown.calendar ? ` · ${shown.calendar}` : ""}
+        {shown.location && !shown.location.startsWith("http") ? `, ${shown.location}` : ""}
+        {shown.calendar ? ` (${shown.calendar})` : ""}
       </span>
       {current && (
         <progress
@@ -252,13 +418,13 @@ function MonthCalendar({ cal, now }: { cal: CalendarState; now: number }) {
         <h2>{cal.month.toLocaleDateString(undefined, { month: "long", year: "numeric" })}</h2>
         <div className="pane-tools">
           <button type="button" className="collapse-btn" aria-label="Previous month" onClick={() => cal.showMonth(addMonths(cal.month, -1))}>
-            ‹
+            <Icon name="prev" size={14} />
           </button>
           <button type="button" className="btn month-cal-today" onClick={() => cal.select(startOfDay(new Date(now)))}>
             Today
           </button>
           <button type="button" className="collapse-btn" aria-label="Next month" onClick={() => cal.showMonth(addMonths(cal.month, 1))}>
-            ›
+            <Icon name="next" size={14} />
           </button>
         </div>
       </div>
@@ -324,21 +490,33 @@ function Agenda({ day, events, now }: { day: Date; events: CalendarEvent[]; now:
   );
 }
 
-function Card(props: { title: string; empty: string; alert?: boolean; children: React.ReactNode[] }) {
+function Card(props: {
+  title: string;
+  empty: string;
+  alert?: boolean;
+  action?: React.ReactNode;
+  children: React.ReactNode[];
+}) {
   const count = props.children.length;
   if (!count) {
     return (
       <div className="overview-card" data-empty>
-        <h2>{props.title}</h2>
+        <div className="overview-card-head">
+          <h2>{props.title}</h2>
+          {props.action}
+        </div>
         <span className="overview-card-empty">{props.empty}</span>
       </div>
     );
   }
   return (
     <div className="overview-card">
-      <h2>
-        {props.title} <span className="measured overview-count" data-alert={props.alert || undefined}>{count}</span>
-      </h2>
+      <div className="overview-card-head">
+        <h2>
+          {props.title} <span className="measured overview-count" data-alert={props.alert || undefined}>{count}</span>
+        </h2>
+        {props.action}
+      </div>
       <ul className="record-list">{props.children}</ul>
     </div>
   );
@@ -362,10 +540,12 @@ function Row(props: {
   /** Only when it adds to the section heading (a failing check, a different state). */
   chip?: string;
   bad?: boolean;
+  person?: boolean;
   title: string;
   onOpen: () => void;
   children?: React.ReactNode;
 }) {
+  const chipClass = props.bad ? "chip chip--bad" : props.person ? "chip chip--person" : "chip";
   return (
     <li className="record-item">
       <div className="record-top">
@@ -373,7 +553,7 @@ function Row(props: {
           {props.id}
         </button>
         <span className="record-title" title={props.title}>{props.title}</span>
-        {props.chip && <span className={props.bad ? "chip chip--bad" : "chip"}>{props.chip}</span>}
+        {props.chip && <span className={chipClass}>{props.chip}</span>}
       </div>
       {props.children}
     </li>
@@ -381,10 +561,11 @@ function Row(props: {
 }
 
 /** Type-to-filter folder picker (ARIA combobox); the matches open in place under the field. */
-function FolderPicker(props: {
+export function FolderPicker(props: {
   id: string;
   label: string;
   value: string;
+  placeholder?: string;
   options: string[];
   onChange: (folder: string) => void;
 }) {
@@ -419,7 +600,7 @@ function FolderPicker(props: {
         aria-activedescendant={query !== null && matches[active] ? `${listId}-${active}` : undefined}
         autoComplete="off"
         spellCheck={false}
-        placeholder={props.value ? name(props.value) : "Search projects…"}
+        placeholder={props.placeholder ?? (props.value ? name(props.value) : "Search projects…")}
         value={query ?? (props.value ? name(props.value) : "")}
         onFocus={() => {
           setQuery("");
@@ -473,7 +654,7 @@ function FolderPicker(props: {
  * Folders to pick a ticket's project from: the known ones plus their siblings
  * (a known ~/project/a also offers everything else in ~/project).
  */
-function useProjectFolders(known: string[]): string[] {
+export function useProjectFolders(known: string[]): string[] {
   const [found, setFound] = useState<string[]>([]);
   const ok = known.filter((f) => f.startsWith("~/"));
   const parents = parentFolders(ok);
@@ -508,28 +689,33 @@ export async function withSiblingFolders(known: string[]): Promise<string[]> {
 }
 
 const TICKET_FOLDERS_KEY = "panguyuban.ticketFolders";
-/** Stands in for "the folder picked most recently", the default for tickets not yet picked. */
-const LAST_FOLDER = "";
 
-/** Ticket key -> the project folder picked for it, remembered on this machine. */
-function useTicketFolders(): [Record<string, string>, (ticketKey: string, folder: string) => void] {
-  const [map, setMap] = useState<Record<string, string>>(() => {
+/** Ticket key -> ordered project folders picked for it (index 0 = Base Space), remembered on this machine. */
+export function useTicketFolders() {
+  const [map, setMap] = useState<TicketFolderMap>(() => {
     try {
-      return JSON.parse(localStorage.getItem(TICKET_FOLDERS_KEY) ?? "{}");
+      return parseTicketFolders(localStorage.getItem(TICKET_FOLDERS_KEY));
     } catch {
       return {};
     }
   });
-  function set(ticketKey: string, folder: string) {
-    const next = { ...map, [ticketKey]: folder, [LAST_FOLDER]: folder };
-    setMap(next);
-    try {
-      localStorage.setItem(TICKET_FOLDERS_KEY, JSON.stringify(next));
-    } catch {
-      // storage unavailable: the pick lasts until the app closes
-    }
+  function update(f: (prev: TicketFolderMap) => TicketFolderMap) {
+    setMap((prev) => {
+      const next = f(prev);
+      try {
+        localStorage.setItem(TICKET_FOLDERS_KEY, JSON.stringify(next));
+      } catch {
+        // storage unavailable: the pick lasts until the app closes
+      }
+      return next;
+    });
   }
-  return [map, set];
+  return {
+    map,
+    add: (ticketKey: string, folder: string) => update((m) => addTicketFolder(m, ticketKey, folder)),
+    remove: (ticketKey: string, folder: string) => update((m) => removeTicketFolder(m, ticketKey, folder)),
+    promote: (ticketKey: string, folder: string) => update((m) => promoteTicketFolder(m, ticketKey, folder)),
+  };
 }
 
 function greeting(now: number): string {

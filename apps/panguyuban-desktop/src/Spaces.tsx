@@ -3,6 +3,7 @@ import { type AgentSession, SpaceStatus, spaceStatus, type TermInfo } from "./ap
 import { shortModel, STATUS } from "./Agents";
 import { maxId, parseSaved, snapshot } from "./spaces_saved";
 import { TerminalView } from "./Terminal";
+import { Icon } from "./ui";
 
 /** A tab's panes: a leaf is one terminal (started in `cwd`), a split divides its box (`ratio` to `a`, half by default). */
 export type PaneLeaf = { pane: string; cwd: string; run?: string };
@@ -114,7 +115,7 @@ function restoreSpaces() {
  * Spaces and their terminal tabs. Shells end with the app, but the layout is saved:
  * the next launch reopens each pane in its folder, and resumes an agent that ran in it.
  */
-export function useSpaces(sessions: AgentSession[]) {
+export function useSpaces(sessions: AgentSession[], enabled = true) {
   const [restored] = useState(restoreSpaces);
   const [list, setList] = useState<Space[]>(() => restored?.spaces ?? [newSpace()]);
   const [activeId, setActiveId] = useState(restored?.activeId ?? "");
@@ -136,6 +137,7 @@ export function useSpaces(sessions: AgentSession[]) {
 
   // Saved shortly after each change, so quitting at any moment keeps the last state.
   useEffect(() => {
+    if (!enabled) return;
     const wait = Math.max(500, RESTORE_GRACE_MS - (Date.now() - launchedAt.current));
     const timer = setTimeout(() => {
       try {
@@ -146,10 +148,11 @@ export function useSpaces(sessions: AgentSession[]) {
       }
     }, wait);
     return () => clearTimeout(timer);
-  }, [list, active?.id, paneCwd, paneGroup, sessions]);
+  }, [enabled, list, active?.id, paneCwd, paneGroup, sessions]);
 
   const cwds = [...new Set(list.map(cwdOf))];
   useEffect(() => {
+    if (!enabled) return;
     const poll = () =>
       spaceStatus(cwds)
         .then((all) => setStatus(Object.fromEntries(all.map((s) => [s.path, s]))))
@@ -159,7 +162,7 @@ export function useSpaces(sessions: AgentSession[]) {
       if (document.visibilityState === "visible") poll();
     }, STATUS_POLL_MS);
     return () => clearInterval(timer);
-  }, [cwds.join("\n")]);
+  }, [enabled, cwds.join("\n")]);
 
   /** Applies `f` to one space; a space left with no tabs is removed. */
   function updateSpace(id: string, f: (space: Space) => Space): void {
@@ -285,93 +288,105 @@ export function useSpaces(sessions: AgentSession[]) {
 
 export type SpacesState = ReturnType<typeof useSpaces>;
 
-/** Sidebar list of spaces: monogram badge, folder name, branch, and compact agent rows. */
-export function SidebarSpaces(props: { spaces: SpacesState; onOpen: (id: string) => void }) {
+/** Sidebar list of spaces: single-line folder rows, expanding agents only when active or waiting. */
+export function SidebarSpaces(props: {
+  spaces: SpacesState;
+  inTerminal?: boolean;
+  onOpen: (id: string) => void;
+}) {
   const { spaces } = props;
   return (
-    <nav className="nav-card nav-card--spaces" aria-label="Spaces">
+    <nav className="sidebar-group sidebar-group--spaces" aria-label="Spaces">
       <div className="nav-group-head">
         <span className="sidebar-title">Spaces</span>
         <button type="button" className="refresh-btn" aria-label="New space" title="New space" onClick={spaces.add}>
-          +
+          <Icon name="plus" size={13} />
         </button>
       </div>
-      {spaces.list.map((space) => {
-        const cwd = spaces.cwdOf(space);
-        const name = spaceName(cwd);
-        const s = spaces.status[cwd];
-        const current = space.id === spaces.active?.id;
-        const agents = [...spaces.agentsOf(space)].sort(
-          (a, b) => STATUS[a.session.status].rank - STATUS[b.session.status].rank
-        );
-        const waiting = agents.some((a) => a.session.status === "waiting");
-        return (
-          <div key={space.id} className="space-group">
-            <div
-              className="nav-item space-item"
-              data-current={current || undefined}
-              data-attention={waiting || undefined}
-            >
-              <button
-                type="button"
-                className="nav-item-main"
-                aria-current={current ? "page" : undefined}
-                title={cwd}
-                onClick={() => props.onOpen(space.id)}
+      <div className="spaces-list">
+        {spaces.list.map((space) => {
+          const cwd = spaces.cwdOf(space);
+          const name = spaceName(cwd);
+          const s = spaces.status[cwd];
+          const selected = space.id === spaces.active?.id;
+          const current = Boolean(props.inTerminal && selected);
+          const agents = [...spaces.agentsOf(space)].sort(
+            (a, b) => STATUS[a.session.status].rank - STATUS[b.session.status].rank
+          );
+          const waiting = agents.some((a) => a.session.status === "waiting");
+          const busy = agents.some((a) => a.session.status === "busy");
+          const showAgents = (selected || waiting) && agents.length > 0;
+          return (
+            <div key={space.id} className="space-group">
+              <div
+                className="nav-item space-item"
+                data-current={current || undefined}
+                data-selected-space={(!current && selected) || undefined}
+                data-attention={waiting || undefined}
               >
-                <span className="nav-glyph space-badge" aria-hidden="true">
-                  {name.replace(/^[^a-z0-9]+/i, "")[0]?.toUpperCase() ?? "~"}
-                </span>
-                <span className="nav-text">
+                <button
+                  type="button"
+                  className="nav-item-main"
+                  aria-current={current ? "page" : undefined}
+                  title={s?.branch ? `${cwd} (${s.branch})` : cwd}
+                  onClick={() => props.onOpen(space.id)}
+                >
+                  <span className="nav-glyph space-badge" aria-hidden="true">
+                    {name.replace(/^[^a-z0-9]+/i, "")[0]?.toUpperCase() ?? "~"}
+                  </span>
                   <span className="nav-label">{name}</span>
-                  {s?.branch && (
-                    <span className="nav-hint space-branch">
+                  {selected && s?.branch && (
+                    <span className="space-branch">
                       {s.ahead > 0 && `↑${s.ahead} `}
                       {s.behind > 0 && `↓${s.behind} `}
                       {s.branch}
                     </span>
                   )}
-                </span>
-              </button>
-              <button
-                type="button"
-                className="refresh-btn space-remove"
-                aria-label={`Close space ${name}`}
-                title="Close space (ends its terminals)"
-                onClick={() => spaces.remove(space.id)}
-              >
-                ×
-              </button>
-            </div>
-            {agents.length > 0 && (
-              <div className="space-agents">
-                {agents.map(({ session: a, tabId, pane }) => {
-                  const model = shortModel(a.model);
-                  return (
-                    <button
-                      key={pane}
-                      type="button"
-                      className="space-agent"
-                      data-status={a.status}
-                      title={`${a.name}${model ? ` (${model})` : ""} — ${STATUS[a.status].label} — ${a.cwd}`}
-                      onClick={() => {
-                        spaces.showPane(space.id, tabId, pane);
-                        props.onOpen(space.id);
-                      }}
-                    >
-                      <span className="status-glyph" aria-label={STATUS[a.status].label}>
-                        {STATUS[a.status].glyph}
-                      </span>
-                      <span className="space-agent-name">{a.name}</span>
-                      {model && <span className="space-agent-model">{model}</span>}
-                    </button>
-                  );
-                })}
+                  {!showAgents && busy && (
+                    <span className="space-busy" aria-label="Agent working">
+                      {STATUS.busy.glyph}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="refresh-btn space-remove"
+                  aria-label={`Close space ${name}`}
+                  title="Close space (ends its terminals)"
+                  onClick={() => spaces.remove(space.id)}
+                >
+                  <Icon name="close" size={12} />
+                </button>
               </div>
-            )}
-          </div>
-        );
-      })}
+              {showAgents && (
+                <div className="space-agents">
+                  {agents.map(({ session: a, tabId, pane }) => {
+                    const model = shortModel(a.model);
+                    return (
+                      <button
+                        key={pane}
+                        type="button"
+                        className="space-agent"
+                        data-status={a.status}
+                        title={`${a.name}${model ? ` (${model})` : ""} (${STATUS[a.status].label}, ${a.cwd})`}
+                        onClick={() => {
+                          spaces.showPane(space.id, tabId, pane);
+                          props.onOpen(space.id);
+                        }}
+                      >
+                        <span className="status-glyph" aria-label={STATUS[a.status].label}>
+                          {STATUS[a.status].glyph}
+                        </span>
+                        <span className="space-agent-name">{a.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </nav>
   );
 }

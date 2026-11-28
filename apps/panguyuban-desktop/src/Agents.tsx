@@ -13,6 +13,7 @@ import {
 import { FilterTabs, Icon } from "./ui";
 import { isReviewInFlight, useReviewInFlight } from "./Builder";
 import { ROLE_LABEL, reviewSummary, type TeamReview } from "./team_review";
+import { RosterDetail, RosterList, useRoster } from "./Roster";
 import { TeamFlow } from "./TeamFlow";
 
 export type TeamEntry = { projectId: string; name: string; agentLabel: string; review: TeamReview };
@@ -112,6 +113,7 @@ export function AgentsView(props: {
   agents: AgentsState;
   splitter: React.ReactNode;
   focusButton: React.ReactNode;
+  refreshButton?: React.ReactNode;
   /** Opens a handoff of this folder; absent when the Memory feature is off. */
   onHandOff?: (cwd: string, name: string) => void;
   teams: TeamEntry[];
@@ -122,8 +124,12 @@ export function AgentsView(props: {
 }) {
   useReviewInFlight();
   const { sessions, usage, error, selectedId, setSelectedId } = props.agents;
+  const roster = useRoster();
+  const [rosterId, setRosterId] = useState("");
   const [filter, setFilter] = useState<StatusFilter>("all");
-  const [tab, setTab] = useState<"sessions" | "teams">(selectedId.startsWith("team:") ? "teams" : "sessions");
+  const [tab, setTab] = useState<"sessions" | "teams" | "roster">(
+    selectedId.startsWith("team:") ? "teams" : "sessions"
+  );
   const now = useNow(5_000);
   const announcement = useWaitingAnnouncement(sessions);
 
@@ -131,6 +137,10 @@ export function AgentsView(props: {
   useEffect(() => {
     if (selectedId) setTab(selectedId.startsWith("team:") ? "teams" : "sessions");
   }, [selectedId]);
+
+  useEffect(() => {
+    if (!rosterId && roster.agents[0]) setRosterId(roster.agents[0].id);
+  }, [rosterId, roster.agents]);
 
   const sorted = [...sessions].sort(
     (a, b) => STATUS[a.status].rank - STATUS[b.status].rank || b.started_ms - a.started_ms
@@ -163,11 +173,14 @@ export function AgentsView(props: {
         </div>
         <div className="pane-header">
           <h1>Agents</h1>
-          <span className="measured">{sessions.length + teams.length}</span>
+          <div className="pane-tools">
+            <span className="measured">{sessions.length + teams.length}</span>
+            {props.refreshButton}
+          </div>
         </div>
 
         <div className="req-subtabs agents-tabs" role="tablist" aria-label="Agents view">
-          {(["sessions", "teams"] as const).map((key) => (
+          {(["sessions", "teams", "roster"] as const).map((key) => (
             <button
               key={key}
               type="button"
@@ -176,13 +189,17 @@ export function AgentsView(props: {
               aria-selected={tab === key}
               onClick={() => setTab(key)}
             >
-              {key === "sessions" ? "Sessions" : "Teams"}
-              <span className="req-subtab-count">{key === "sessions" ? sessions.length : teams.length}</span>
+              {key === "sessions" ? "Sessions" : key === "teams" ? "Teams" : "Roster"}
+              <span className="req-subtab-count">
+                {key === "sessions" ? sessions.length : key === "teams" ? teams.length : roster.agents.length}
+              </span>
             </button>
           ))}
         </div>
 
-        {tab === "sessions" ? (
+        {tab === "roster" ? (
+          <RosterList roster={roster} selectedId={rosterId} onSelect={setRosterId} />
+        ) : tab === "sessions" ? (
           <>
             <FilterTabs
               label="Agent status filter"
@@ -256,7 +273,7 @@ export function AgentsView(props: {
             <StartTeam reviewable={props.reviewable} onStart={startTeam} />
             {teams.length === 0 ? (
               <p className="agent-empty">
-                No team reviews yet. Five agents read a prototype's PRD: an Engineer, UX and QA at the same
+                No team reviews yet. Five agents read a prototype’s PRD: an Engineer, UX and QA at the same
                 time, then a Contrarian who pushes back, then a Leader who gives one verdict.
               </p>
             ) : (
@@ -281,7 +298,7 @@ export function AgentsView(props: {
                         </span>
                         <span className="agents-meta">
                           <span className="agents-meta-path">
-                            PRD review · {t.agentLabel} · {reviewSummary(t.review)}
+                            PRD review, {t.agentLabel}, {reviewSummary(t.review)}
                           </span>
                         </span>
                         <span className="agents-strip" aria-hidden="true">
@@ -299,8 +316,24 @@ export function AgentsView(props: {
         )}
       </section>
 
-      <section className="pane pane--detail ticket-detail" aria-label={tab === "teams" ? "Selected team review" : "Selected agent session"}>
-        {tab === "teams" ? (
+      <section
+        className="pane pane--detail ticket-detail"
+        aria-label={
+          tab === "roster"
+            ? "Selected specialist"
+            : tab === "teams"
+              ? "Selected team review"
+              : "Selected agent session"
+        }
+      >
+        {tab === "roster" ? (
+          <RosterDetail
+            roster={roster}
+            selectedId={rosterId}
+            onSelect={setRosterId}
+            focusButton={props.focusButton}
+          />
+        ) : tab === "teams" ? (
           shownTeam ? (
             <>
               <div className="pane-header">
@@ -308,11 +341,11 @@ export function AgentsView(props: {
                 <div className="pane-tools">{props.focusButton}</div>
               </div>
               <p className="agents-meta">
-                PRD review · {shownTeam.agentLabel} · started {duration(now - shownTeam.review.startedAt)} ago
+                PRD review, {shownTeam.agentLabel}, started {duration(now - shownTeam.review.startedAt)} ago
               </p>
               <div className="action-group">
                 <button type="button" className="btn" onClick={() => props.onOpenTeam(shownTeam.projectId)}>
-                  Open in Prototypes →
+                  Open in Prototypes
                 </button>
                 {props.reviewable.some((r) => r.id === shownTeam.projectId) && (
                   <button

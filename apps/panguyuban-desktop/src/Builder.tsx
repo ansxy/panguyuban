@@ -486,7 +486,7 @@ function ModelPick(props: { builder: Builder; agentId: string; className?: strin
         <span className="field-help">This provider lists no models. Check it in Settings.</span>
       )}
       {needsModel && list === "error" && (
-        <span className="field-help">Could not list this provider's models. Test it in Settings.</span>
+        <span className="field-help">Could not list this provider’s models. Test it in Settings.</span>
       )}
       {needsModel && chosen && chosen === first && (
         <span className="field-help">Using the first model in the list; pick another if you want.</span>
@@ -1061,7 +1061,7 @@ function InspectorPane({ builder, project }: { builder: Builder; project: Projec
         </div>
       </div>
 
-      <FilterTabs<Tab>
+      <FilterTabs
         label="Inspector"
         value={tab}
         onChange={setTab}

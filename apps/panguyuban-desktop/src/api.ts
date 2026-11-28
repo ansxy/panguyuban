@@ -125,10 +125,11 @@ export async function getPrDiff(repo: string, prNumber: number): Promise<string[
   return [];
 }
 
-export async function startTicketBranch(ticketKey: string): Promise<string> {
+export async function startTicketBranch(ticketKey: string, repoPath?: string): Promise<string> {
   if (window.__TAURI_INTERNALS__?.invoke) {
     return window.__TAURI_INTERNALS__.invoke<string>("start_ticket_branch", {
       ticketKey,
+      repoPath: repoPath || null,
     });
   }
   const ticket = fallbackState.tickets.find((t) => t.key === ticketKey);
@@ -808,4 +809,41 @@ export async function panguStatus(): Promise<string | null> {
     return window.__TAURI_INTERNALS__.invoke<string | null>("pangu_status");
   }
   return null;
+}
+
+export interface RosterTargetStatus {
+  id: string;
+  label: string;
+  path: string;
+  state: "in_sync" | "out_of_date" | "not_written" | "not_installed" | "error";
+  detail: string | null;
+  written: boolean;
+}
+
+export interface RosterSyncSpec {
+  slug: string;
+  trigger: string;
+  model: string;
+  tools: string;
+  prompt: string;
+}
+
+export async function rosterStatus(spec: RosterSyncSpec): Promise<RosterTargetStatus[]> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<RosterTargetStatus[]>("roster_status", { spec });
+  }
+  return [];
+}
+
+export async function rosterSync(spec: RosterSyncSpec, targets: string[]): Promise<RosterTargetStatus[]> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<RosterTargetStatus[]>("roster_sync", { spec, targets });
+  }
+  return [];
+}
+
+export async function rosterRemove(slug: string): Promise<void> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<void>("roster_remove", { slug });
+  }
 }

@@ -15,6 +15,12 @@ const ICONS = {
   refresh: "M13 8a5 5 0 1 1-1.5-3.5 M13.5 2.5V5H11",
   files: "M2.5 4h4L8 5.5h5.5V13h-11z",
   changes: "M8 3v5 M5.5 5.5h5 M5.5 11.5h5",
+  chevronDown: "M4.5 6.25 8 9.75l3.5-3.5",
+  chevronRight: "M6.25 4.5 9.75 8l-3.5 3.5",
+  prev: "M9.75 4.5 6.25 8l3.5 3.5",
+  next: "M6.25 4.5 9.75 8l-3.5 3.5",
+  plus: "M8 3.5v9 M3.5 8h9",
+  close: "M4.5 4.5l7 7 M11.5 4.5l-7 7",
 } as const;
 
 export type IconName = keyof typeof ICONS;
