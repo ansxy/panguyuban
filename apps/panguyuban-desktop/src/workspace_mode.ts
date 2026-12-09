@@ -4,16 +4,18 @@ export type WorkspaceMode = "developer" | "non-developer";
 
 export type OverviewWidgetKey =
   | "meetings"
+  | "morningCheck"
   | "prototypes"
   | "tickets"
   | "agents"
+  | "runtime"
   | "reviewPrs"
   | "mergePrs";
 
 export type OverviewWidgetDef = {
   key: OverviewWidgetKey;
   label: string;
-  feature: FeatureKey;
+  feature?: FeatureKey;
   devOnly?: boolean;
 };
 
@@ -21,13 +23,15 @@ export const MODE_STORAGE_KEY = "panguyuban.mode";
 export const ONBOARDED_STORAGE_KEY = "panguyuban.onboarded";
 export const OVERVIEW_WIDGETS_STORAGE_KEY = "panguyuban.overviewWidgets";
 
-const DEV_ONLY_FEATURES = new Set<FeatureKey>(["prs", "agents", "requests", "memory"]);
+const DEV_ONLY_FEATURES = new Set<FeatureKey>(["prs", "agents", "runtime", "requests", "memory"]);
 
 export const OVERVIEW_WIDGETS: OverviewWidgetDef[] = [
   { key: "meetings", label: "Meetings & calendar", feature: "meetings" },
+  { key: "morningCheck", label: "Node.js security" },
   { key: "prototypes", label: "Recent prototypes", feature: "prototypes" },
   { key: "tickets", label: "My tickets in progress", feature: "tickets" },
   { key: "agents", label: "Agents", feature: "agents", devOnly: true },
+  { key: "runtime", label: "Runtime", feature: "runtime", devOnly: true },
   { key: "reviewPrs", label: "Review requested", feature: "prs", devOnly: true },
   { key: "mergePrs", label: "Ready to merge", feature: "prs", devOnly: true },
 ];
@@ -38,6 +42,7 @@ export function presetFeaturesForMode(mode: WorkspaceMode): Record<FeatureKey, b
     tickets: true,
     prs: isDev,
     agents: isDev,
+    runtime: isDev,
     meetings: true,
     prototypes: true,
     design: true,
@@ -59,9 +64,11 @@ export function availableOverviewWidgets(mode: WorkspaceMode): OverviewWidgetDef
 export function defaultOverviewWidgets(_mode: WorkspaceMode): Record<OverviewWidgetKey, boolean> {
   return {
     meetings: true,
+    morningCheck: true,
     prototypes: true,
     tickets: true,
     agents: true,
+    runtime: true,
     reviewPrs: true,
     mergePrs: true,
   };
@@ -73,7 +80,7 @@ export function visibleOverviewWidgets(
   prefs: Record<OverviewWidgetKey, boolean>
 ): OverviewWidgetKey[] {
   return availableOverviewWidgets(mode)
-    .filter((w) => features[w.feature] && prefs[w.key] !== false)
+    .filter((w) => (w.feature ? features[w.feature] : true) && prefs[w.key] !== false)
     .map((w) => w.key);
 }
 

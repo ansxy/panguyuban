@@ -23,10 +23,12 @@ import {
 } from "./api";
 import { DiffFiles, FilterTabs, Icon, type IconName, Logo } from "./ui";
 import { AgentsView, shortPath, useAgents } from "./Agents";
+import { RuntimeView, useRuntime } from "./Runtime";
 import { BuilderView, canTeamReview, startTeamReview, useBuilder } from "./Builder";
 import { agentById } from "./builder_flow";
 import { ProvidersSection } from "./ProvidersSettings";
 import { HarnessSection } from "./HarnessSettings";
+import { MorningCheckSettings, useMorningCheck } from "./MorningCheck";
 import {
   FEATURES,
   type FeatureKey,
@@ -46,13 +48,13 @@ import { SidebarSpaces, TerminalStages, useSpaces } from "./Spaces";
 import { FolderPanel, PanelMode } from "./FolderPanel";
 import { RequestsView, useRequests } from "./Requests";
 import { type HandoffPrefill, MemoryView } from "./Memory";
-import { FolderPicker, OverviewView, useProjectFolders, useTicketFolders, withSiblingFolders } from "./Overview";
+import { FolderPicker, OverviewView, useCalendar, useProjectFolders, useTicketFolders, withSiblingFolders } from "./Overview";
 import { foldersForTicket, formatTicketContext } from "./ticket_folders";
 import { THEMES, applyTheme, savedTheme } from "./theme";
 // Excalidraw and Mermaid stay out of the main bundle until Design is opened.
 const DesignView = lazy(() => import("./Design").then((m) => ({ default: m.DesignView })));
 
-type SectionKey = "overview" | "tickets" | "git" | "agents" | "builder" | "design" | "requests" | "memory" | "terminal" | "settings";
+type SectionKey = "overview" | "tickets" | "git" | "agents" | "runtime" | "builder" | "design" | "requests" | "memory" | "terminal" | "settings";
 type DataState = "full" | "loading" | "empty" | "error";
 
 function formatCiState(pr: PullRequest): string {
@@ -182,7 +184,13 @@ export function App(): React.JSX.Element {
   const [features, setFeature, applyFeatures] = useFeatures();
   const [overviewWidgets, setOverviewWidget, applyOverviewWidgets] = useOverviewWidgets(mode);
   const agents = useAgents(section === "agents", isDev && onboarded && features.agents);
+  const runtime = useRuntime(
+    section === "runtime" || section === "overview",
+    isDev && onboarded && features.runtime
+  );
+  const calendar = useCalendar(onboarded && features.meetings);
   const builder = useBuilder(features.prototypes);
+  const morningCheck = useMorningCheck();
   const spaces = useSpaces(agents.sessions, isDev && onboarded);
   const requests = useRequests();
   // Set by an agent's "Hand off": opens the Memory view's composer on that folder.
@@ -192,6 +200,7 @@ export function App(): React.JSX.Element {
     tickets: "tickets",
     git: "prs",
     agents: "agents",
+    runtime: "runtime",
     builder: "prototypes",
     design: "design",
     requests: "requests",
@@ -430,6 +439,7 @@ export function App(): React.JSX.Element {
 
   async function handleSyncProviders(): Promise<void> {
     setDataState("loading");
+    calendar.refresh();
     try {
       const next = await syncProviders();
       applyDashboard(next);
@@ -586,6 +596,7 @@ export function App(): React.JSX.Element {
     if (!file) return;
     try {
       const count = await importCalendar(await file.text());
+      calendar.refresh();
       setSettingsStatus(`Imported ${count} events from ${file.name}`);
     } catch (err) {
       setSettingsStatus(`Calendar: ${String(err)}`);
@@ -621,6 +632,7 @@ export function App(): React.JSX.Element {
     }
     setPlaneToken("");
     setGithubToken("");
+    if (calendarUrl.trim()) calendar.refresh();
     setCalendarUrl("");
     setSettingsStatus("Settings saved");
   }
@@ -633,6 +645,7 @@ export function App(): React.JSX.Element {
       (section === "terminal" ||
         section === "git" ||
         section === "agents" ||
+        section === "runtime" ||
         section === "requests" ||
         section === "memory")
     ) {
@@ -662,6 +675,7 @@ export function App(): React.JSX.Element {
         if (dashboard) {
           setDashboard({ ...dashboard, config: updatedConfig });
         }
+        calendar.refresh();
         setCalendarUrl("");
       } catch {
         // Calendar URL can be retried in Settings; don't block entering the app.
@@ -798,6 +812,16 @@ export function App(): React.JSX.Element {
                 current={section === "agents"}
                 collapsed={layout.sidebarCollapsed}
                 onSelect={() => handleMenuSelect("agents")}
+              />
+            )}
+            {isDev && features.runtime && (
+              <NavItem
+                icon="runtime"
+                label="Runtime"
+                count={runtime.activeCount}
+                current={section === "runtime"}
+                collapsed={layout.sidebarCollapsed}
+                onSelect={() => handleMenuSelect("runtime")}
               />
             )}
           </nav>
@@ -1639,6 +1663,34 @@ export function App(): React.JSX.Element {
             </main>
           )}
 
+          {dataState !== "loading" && section === "runtime" && (
+            <main className="main-stage" data-focus={layout.detailFocused || undefined}>
+              <RuntimeView
+                runtime={runtime}
+                splitter={
+                  <Splitter
+                    label="Resize list"
+                    controls="runtime-list"
+                    value={layout.listWidth}
+                    min={260}
+                    max={720}
+                    defaultValue={DEFAULT_LAYOUT.listWidth}
+                    onChange={(listWidth) => setLayout({ listWidth })}
+                  />
+                }
+                focusButton={<FocusButton layout={layout} setLayout={setLayout} />}
+                refreshButton={
+                  <PaneRefresh
+                    label="Runtime"
+                    refreshing={runtime.refreshing}
+                    disabled={runtime.refreshing}
+                    onRefresh={runtime.refresh}
+                  />
+                }
+              />
+            </main>
+          )}
+
           {dataState !== "loading" && section === "builder" && (
             <main
               className={builder.project ? "main-stage main-stage--builder" : "main-stage main-stage--single"}
@@ -1662,10 +1714,13 @@ export function App(): React.JSX.Element {
                 features={features}
                 widgets={overviewWidgets}
                 onToggleWidget={setOverviewWidget}
+                calendar={calendar}
                 myActiveTickets={assignedTickets.filter((t) => t.state === "InProgress" || t.state === "InReview")}
                 reviewPrs={reviewPrs}
                 mergePrs={mergePrs}
                 agents={agents.sessions}
+                runtime={isDev && features.runtime ? runtime : undefined}
+                morningCheck={morningCheck}
                 prototypes={builder.projects}
                 knownFolders={knownFolders}
                 ticketFolders={ticketFolders.map}
@@ -1686,6 +1741,15 @@ export function App(): React.JSX.Element {
                 onOpenAgent={(id) => {
                   agents.setSelectedId(id);
                   handleMenuSelect("agents");
+                }}
+                onOpenRuntime={() => handleMenuSelect("runtime")}
+                onOpenRuntimeContainer={(id) => {
+                  runtime.selectContainer(id);
+                  handleMenuSelect("runtime");
+                }}
+                onOpenRuntimePort={(pid) => {
+                  runtime.selectPort(pid);
+                  handleMenuSelect("runtime");
                 }}
                 onOpenPrototype={(id) => {
                   builder.select(id);
@@ -1996,6 +2060,8 @@ export function App(): React.JSX.Element {
                   <ProvidersSection />
 
                   {isDev && <HarnessSection />}
+
+                  <MorningCheckSettings check={morningCheck} />
 
                   <section className="settings-section">
                     <div className="settings-aside">

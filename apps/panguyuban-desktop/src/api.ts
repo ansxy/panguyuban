@@ -847,3 +847,139 @@ export async function rosterRemove(slug: string): Promise<void> {
     return window.__TAURI_INTERNALS__.invoke<void>("roster_remove", { slug });
   }
 }
+
+export interface ContainerItem {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  ports: number[];
+  raw_ports: string;
+  compose_project: string | null;
+  cli: "docker" | "podman";
+}
+
+export interface PortItem {
+  pid: number;
+  ppid: number;
+  name: string;
+  command: string;
+  ports: number[];
+  cwd: string | null;
+  cpu_percent: number;
+  memory_mb: number;
+  elapsed: string;
+}
+
+export interface RuntimeSnapshot {
+  backend: string;
+  engine_running: boolean;
+  container_error: string | null;
+  containers: ContainerItem[];
+  ports: PortItem[];
+}
+
+export type ContainerAction = "start" | "stop" | "restart";
+
+export async function runtimeSnapshot(): Promise<RuntimeSnapshot> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<RuntimeSnapshot>("runtime_snapshot");
+  }
+  return {
+    backend: "None",
+    engine_running: false,
+    container_error: null,
+    containers: [],
+    ports: [],
+  };
+}
+
+export async function runContainerAction(
+  id: string,
+  cli: "docker" | "podman",
+  action: ContainerAction
+): Promise<void> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<void>("container_action", { id, cli, action });
+  }
+}
+
+export async function killPortProcess(pid: number, force = false): Promise<void> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<void>("kill_port_process", { pid, force });
+  }
+}
+
+export async function openLocalPort(port: number): Promise<void> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<void>("open_local_port", { port });
+  }
+  window.open(`http://localhost:${port}`, "_blank", "noopener,noreferrer");
+}
+
+// ---------- Morning check (daily Node.js security summary) ----------
+
+export type MorningCheckHarness = "claude" | "antigravity";
+
+export interface MorningCheckConfig {
+  enabled: boolean;
+  harness: MorningCheckHarness;
+  /** Local 24-hour time "HH:MM", e.g. "08:00". */
+  time: string;
+}
+
+export interface NodeAdvisoryItem {
+  cve: string;
+  severity: string;
+  title: string;
+  affected: string;
+  patched: string;
+}
+
+export interface MorningCheckResult {
+  runDate: string;
+  checkedAtMs: number;
+  harness: string;
+  headline: string;
+  summary: string;
+  latestReleases: string[];
+  advisories: NodeAdvisoryItem[];
+  error: string | null;
+}
+
+export interface MorningCheckState {
+  config: MorningCheckConfig;
+  lastResult: MorningCheckResult | null;
+}
+
+const DEFAULT_MORNING_CHECK: MorningCheckState = {
+  config: { enabled: true, harness: "claude", time: "08:00" },
+  lastResult: null,
+};
+
+export async function morningCheckState(): Promise<MorningCheckState> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<MorningCheckState>("morning_check_state");
+  }
+  return DEFAULT_MORNING_CHECK;
+}
+
+export async function morningCheckSaveConfig(
+  config: MorningCheckConfig
+): Promise<MorningCheckState> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<MorningCheckState>(
+      "morning_check_save_config",
+      { config }
+    );
+  }
+  return { ...DEFAULT_MORNING_CHECK, config };
+}
+
+export async function morningCheckRun(): Promise<MorningCheckState> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<MorningCheckState>("morning_check_run");
+  }
+  throw new Error("Morning check requires the desktop app");
+}

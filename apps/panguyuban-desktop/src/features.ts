@@ -9,7 +9,7 @@ import {
   type WorkspaceMode,
 } from "./workspace_mode";
 
-export type FeatureKey = "tickets" | "prs" | "agents" | "meetings" | "prototypes" | "design" | "requests" | "memory";
+export type FeatureKey = "tickets" | "prs" | "agents" | "runtime" | "meetings" | "prototypes" | "design" | "requests" | "memory";
 
 export const FEATURES: { key: FeatureKey; label: string; what: string; cost?: string }[] = [
   { key: "tickets", label: "Tickets", what: "Tickets from your tracker in the sidebar and on Overview." },
@@ -21,10 +21,16 @@ export const FEATURES: { key: FeatureKey; label: string; what: string; cost?: st
     cost: "Checks for sessions every 3 seconds.",
   },
   {
+    key: "runtime",
+    label: "Runtime",
+    what: "Local Docker / OrbStack / Podman containers and active listening ports.",
+    cost: "Checks containers and ports every 5 seconds while open.",
+  },
+  {
     key: "meetings",
     label: "Meetings",
     what: "Today's meetings and the calendar on Overview.",
-    cost: "Reads the Calendar app every 5 minutes.",
+    cost: "Syncs your calendar every 30 minutes.",
   },
   {
     key: "prototypes",

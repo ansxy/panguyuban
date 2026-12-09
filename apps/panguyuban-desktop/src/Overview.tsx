@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AgentSession, CalendarEvent, calendarEvents, folderList, openMeeting, PullRequest, Ticket } from "./api";
-import { duration, useNow } from "./Agents";
+import { duration, shortPath, useNow } from "./Agents";
+import { type RuntimeState } from "./Runtime";
 import { type Project, stagesFor } from "./builder_flow";
 import type { FeatureKey } from "./features";
 import {
@@ -13,6 +14,7 @@ import {
   type TicketFolderMap,
 } from "./ticket_folders";
 import { Icon } from "./ui";
+import { MorningCheckCard, type MorningCheckController } from "./MorningCheck";
 import {
   availableOverviewWidgets,
   defaultOverviewWidgets,
@@ -22,7 +24,7 @@ import {
 } from "./workspace_mode";
 
 const DAY_MS = 86_400_000;
-const CALENDAR_POLL_MS = 5 * 60_000;
+const CALENDAR_POLL_MS = 30 * 60_000;
 
 /** Home: today's meetings and calendar beside what needs you across tickets, PRs, prototypes and agents. */
 export function OverviewView(props: {
@@ -30,10 +32,13 @@ export function OverviewView(props: {
   features: Record<FeatureKey, boolean>;
   widgets?: Record<OverviewWidgetKey, boolean>;
   onToggleWidget?: (key: OverviewWidgetKey, on: boolean) => void;
+  calendar: CalendarState;
   myActiveTickets: Ticket[];
   reviewPrs: PullRequest[];
   mergePrs: PullRequest[];
   agents: AgentSession[];
+  runtime?: RuntimeState;
+  morningCheck?: MorningCheckController;
   prototypes?: Project[];
   /** `~`-relative folders the user works in (spaces, agents, configured repo). */
   knownFolders: string[];
@@ -41,6 +46,9 @@ export function OverviewView(props: {
   onOpenTicket: (key: string) => void;
   onOpenPr: (pr: PullRequest, view: "review" | "merge") => void;
   onOpenAgent: (sessionId: string) => void;
+  onOpenRuntime?: () => void;
+  onOpenRuntimeContainer?: (id: string) => void;
+  onOpenRuntimePort?: (pid: number) => void;
   onOpenPrototype?: (id: string) => void;
   onNewPrototype?: () => void;
   onOpenSettings?: () => void;
@@ -55,7 +63,7 @@ export function OverviewView(props: {
   const { features } = props;
   const visible = new Set(visibleOverviewWidgets(mode, features, widgets));
   const modeWidgets = availableOverviewWidgets(mode);
-  const allFeaturesOff = modeWidgets.every((w) => !features[w.feature]);
+  const allFeaturesOff = modeWidgets.every((w) => w.feature != null && !features[w.feature]);
 
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const customizeRef = useRef<HTMLDivElement>(null);
@@ -79,7 +87,7 @@ export function OverviewView(props: {
 
   const now = useNow(30_000);
   const showMeetings = visible.has("meetings");
-  const cal = useCalendar(showMeetings);
+  const cal = props.calendar;
   const folders = useProjectFolders(isDev ? props.knownFolders : []);
   // Waiting first: those are the ones blocked on you.
   const liveAgents = props.agents
@@ -88,7 +96,9 @@ export function OverviewView(props: {
   const waiting = liveAgents.filter((a) => a.status === "waiting").length;
   const recentPrototypes = (props.prototypes ?? []).slice(0, 5);
   const anyCard =
+    visible.has("morningCheck") ||
     visible.has("agents") ||
+    visible.has("runtime") ||
     visible.has("reviewPrs") ||
     visible.has("mergePrs") ||
     visible.has("tickets") ||
@@ -128,7 +138,7 @@ export function OverviewView(props: {
                   </div>
                   <ul className="overview-customize-list">
                     {modeWidgets.map((w) => {
-                      const featureOn = features[w.feature];
+                      const featureOn = w.feature ? features[w.feature] : true;
                       const checked = featureOn && widgets[w.key] !== false;
                       return (
                         <li key={w.key} className="overview-customize-row">
@@ -185,6 +195,9 @@ export function OverviewView(props: {
 
           {anyCard && (
           <div className="overview-grid">
+            {visible.has("morningCheck") && props.morningCheck && (
+              <MorningCheckCard check={props.morningCheck} onOpenSettings={props.onOpenSettings} />
+            )}
             {visible.has("agents") && (
             <Card title="Agents" alert={waiting > 0} empty="No agents working">
               {liveAgents.map((a) => (
@@ -197,6 +210,84 @@ export function OverviewView(props: {
                   onOpen={() => props.onOpenAgent(a.session_id)}
                 />
               ))}
+            </Card>
+            )}
+            {visible.has("runtime") && props.runtime && (
+            <Card
+              title="Runtime"
+              empty="No running containers or active ports"
+              action={
+                props.onOpenRuntime ? (
+                  <button type="button" className="btn" onClick={props.onOpenRuntime}>
+                    Open Runtime
+                  </button>
+                ) : undefined
+              }
+            >
+              {[
+                ...props.runtime.runningContainers.map((c) => {
+                  const busy = Boolean(props.runtime?.busyKeys[`c:${c.id}`]);
+                  return (
+                    <Row
+                      key={`c:${c.id}`}
+                      id={c.name}
+                      chip={c.ports.length > 0 ? `:${c.ports[0]}` : c.cli}
+                      title={c.image}
+                      onOpen={() => props.onOpenRuntimeContainer?.(c.id)}
+                    >
+                      <div className="runtime-row-actions">
+                        {c.ports[0] && (
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => void props.runtime?.openPort(c.ports[0])}
+                          >
+                            Open :{c.ports[0]}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={busy}
+                          onClick={() => void props.runtime?.actContainer(c, "stop")}
+                        >
+                          {busy ? "Stopping…" : "Stop"}
+                        </button>
+                      </div>
+                    </Row>
+                  );
+                }),
+                ...props.runtime.ports.map((p) => {
+                  const busy = Boolean(props.runtime?.busyKeys[`p:${p.pid}`]);
+                  return (
+                    <Row
+                      key={`p:${p.pid}`}
+                      id={`:${p.ports[0]}`}
+                      chip={p.name}
+                      title={p.cwd ? shortPath(p.cwd) : p.command}
+                      onOpen={() => props.onOpenRuntimePort?.(p.pid)}
+                    >
+                      <div className="runtime-row-actions">
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => void props.runtime?.openPort(p.ports[0])}
+                        >
+                          Open
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={busy}
+                          onClick={() => void props.runtime?.killPort(p, false)}
+                        >
+                          {busy ? "Killing…" : "Kill"}
+                        </button>
+                      </div>
+                    </Row>
+                  );
+                }),
+              ]}
             </Card>
             )}
             {visible.has("reviewPrs") && (
@@ -297,33 +388,44 @@ export function OverviewView(props: {
   );
 }
 
-/** The shown month's events (plus today's, for the meeting card), refreshed every few minutes. */
-function useCalendar(enabled: boolean) {
+/** The shown month's events (plus today's, for the meeting card), synced every 30 minutes. */
+export function useCalendar(enabled: boolean) {
   const [month, setMonth] = useState(() => startOfMonth(new Date()));
   const [selected, setSelected] = useState(() => startOfDay(new Date()));
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
 
   const days = monthGrid(month);
-  const today = startOfDay(new Date()).getTime();
-  const from = Math.min(days[0].getTime(), today);
-  const to = Math.max(days[days.length - 1].getTime() + DAY_MS, today + DAY_MS);
+  const gridFrom = days[0].getTime();
+  const gridTo = days[days.length - 1].getTime() + DAY_MS;
 
   useEffect(() => {
     if (!enabled) return;
-    const load = () =>
-      calendarEvents(from, to)
+    let active = true;
+    const load = () => {
+      const today = startOfDay(new Date()).getTime();
+      const from = Math.min(gridFrom, today);
+      const to = Math.max(gridTo, today + DAY_MS);
+      return calendarEvents(from, to)
         .then((list) => {
+          if (!active) return;
           setEvents(list);
           setError(null);
         })
-        .catch((err) => setError(String(err)));
+        .catch((err) => {
+          if (active) setError(String(err));
+        });
+    };
     void load();
     const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void load();
+      void load();
     }, CALENDAR_POLL_MS);
-    return () => clearInterval(timer);
-  }, [from, to, enabled]);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [gridFrom, gridTo, enabled, reloadTick]);
 
   // Day key -> events touching that day; an all-day or overnight event lands on each of its days.
   const byDay = new Map<string, CalendarEvent[]>();
@@ -341,10 +443,13 @@ function useCalendar(enabled: boolean) {
     setSelected(day);
     if (day.getMonth() !== month.getMonth()) showMonth(day);
   }
-  return { month, days, selected, events, byDay, error, showMonth, select };
+  function refresh() {
+    setReloadTick((t) => t + 1);
+  }
+  return { month, days, selected, events, byDay, error, showMonth, select, refresh };
 }
 
-type CalendarState = ReturnType<typeof useCalendar>;
+export type CalendarState = ReturnType<typeof useCalendar>;
 
 /** The meeting on now (with time elapsed and Join), else today's next one. */
 function MeetingNow({ events, error, now }: { events: CalendarEvent[]; error: string | null; now: number }) {

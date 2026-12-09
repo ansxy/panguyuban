@@ -339,8 +339,10 @@ fn mac_events(from_ms: i64, to_ms: i64) -> Result<Vec<CalendarEvent>, String> {
             }
         }
 
-        // ponytail: a fresh store per call (cheap enough at one call a minute); keep one if polling gets faster.
+        // ponytail: a fresh store per call (cheap enough at every 30 minutes); keep one if polling gets faster.
         let store = EKEventStore::new();
+        // Ask macOS Calendar to pull fresh updates from remote accounts (Google, iCloud, Exchange) if stale.
+        store.refreshSourcesIfNecessary();
         let start = NSDate::dateWithTimeIntervalSince1970(from_ms as f64 / 1000.0);
         let end = NSDate::dateWithTimeIntervalSince1970(to_ms as f64 / 1000.0);
         let predicate = store.predicateForEventsWithStartDate_endDate_calendars(&start, &end, None);

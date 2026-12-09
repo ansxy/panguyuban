@@ -1,0 +1,21 @@
+{
+  "scanned": "2026-11-25",
+  "findings": {
+    "fonts": "Host Grotesk + Atkinson Hyperlegible Mono (@fontsource in apps/panguyuban-desktop/package.json L17-L18, tokens.css L17-L18)",
+    "palette": "Console graphite OKLCH custom properties + 4 terminal themes (apps/panguyuban-desktop/src/styles/tokens.css L1-L110)",
+    "motion": "CSS custom properties --dur-micro / --dur-short / --ease-out (tokens.css L6-L7)",
+    "spacing": "Custom --space-* 4px token scale (tokens.css L3)",
+    "framework": "Tauri 2 + React 18 + Vite 5 (apps/panguyuban-desktop/package.json L19-L32)"
+  },
+  "preserve": [
+    "font stack (Host Grotesk + Atkinson Hyperlegible Mono)",
+    "Console graphite palette and theme tokens",
+    "spacing scale",
+    "every sidebar route, handler, space action, and feature toggle"
+  ],
+  "introduce": [
+    "decluttered sidebar hierarchy",
+    "app-screen density and state discipline",
+    "Floor gate compliance on sidebar chrome"
+  ]
+}

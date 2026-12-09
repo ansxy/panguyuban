@@ -16,8 +16,10 @@ mod cli_link {
 }
 mod http;
 mod memory;
+mod morning_check;
 mod provider;
 mod roster;
+mod runtime;
 mod spaces;
 mod terminal;
 
@@ -982,6 +984,28 @@ fn term_close(terms: tauri::State<'_, terminal::Terminals>, id: u32) {
 }
 
 #[tauri::command]
+fn morning_check_state(
+    state: tauri::State<'_, DesktopController>,
+) -> Result<morning_check::MorningCheckState, String> {
+    morning_check::load_state(&state.store)
+}
+
+#[tauri::command]
+fn morning_check_save_config(
+    state: tauri::State<'_, DesktopController>,
+    config: morning_check::MorningCheckConfig,
+) -> Result<morning_check::MorningCheckState, String> {
+    morning_check::save_config(&state.store, config)
+}
+
+#[tauri::command]
+async fn morning_check_run(
+    state: tauri::State<'_, DesktopController>,
+) -> Result<morning_check::MorningCheckState, String> {
+    morning_check::run_now(state.store.clone()).await
+}
+
+#[tauri::command]
 fn save_workspace_config(
     state: tauri::State<'_, DesktopController>,
     config: WorkspaceConfig,
@@ -1074,6 +1098,13 @@ pub fn run() {
             roster_status,
             roster_sync,
             roster_remove,
+            runtime::runtime_snapshot,
+            runtime::container_action,
+            runtime::kill_port_process,
+            runtime::open_local_port,
+            morning_check_state,
+            morning_check_save_config,
+            morning_check_run,
             save_workspace_config
         ])
         .run(tauri::generate_context!())

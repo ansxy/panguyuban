@@ -1,5 +1,36 @@
 [
  {
+  "mode": "redesign",
+  "depth": "full",
+  "scope": "app",
+  "shape": "app screen",
+  "theme": "console",
+  "axes": "dark/grotesk-sans/chromatic-amber",
+  "hero": "none",
+  "nav": "quiet single-line sidebar with Work, collapsible Build, and Spaces",
+  "footer": "statusbar",
+  "imagery": "none",
+  "photos": [],
+  "entry": "direct",
+  "fingerprint": "app-screen-quiet-rail-console",
+  "sections": [
+   "overview",
+   "tickets",
+   "git",
+   "agents",
+   "builder",
+   "design",
+   "requests",
+   "memory",
+   "spaces",
+   "settings"
+  ],
+  "signature": "unified ticket-to-PR audit ledger",
+  "waived": [],
+  "prompt": "Redesign Panguyuban desktop sidebar to remove clutter",
+  "date": "2026-11-25"
+ },
+ {
   "scope": "app",
   "shape": "app screen",
   "theme": "console",
