@@ -174,6 +174,108 @@ fn proc_cwd(_pid: i32) -> String {
     String::new()
 }
 
+/// Opens a web link, `file://` URL, or local file/folder path clicked inside a terminal pane.
+pub fn open_target(target: &str, cwd: &str) -> Result<(), String> {
+    let trimmed = target.trim();
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") || trimmed.starts_with("mailto:") {
+        return open_os_target(trimmed);
+    }
+    let path = resolve_local_path(trimmed, cwd)?;
+    if !path.exists() {
+        return Err(format!("Path does not exist: {}", path.display()));
+    }
+    open_os_target(&path.to_string_lossy())
+}
+
+fn resolve_local_path(raw: &str, cwd: &str) -> Result<PathBuf, String> {
+    let decoded = if let Some(rest) = raw.strip_prefix("file://") {
+        let without_host = rest.strip_prefix("localhost").unwrap_or(rest);
+        let without_fragment = without_host.split('#').next().unwrap_or(without_host);
+        percent_decode(without_fragment)
+    } else {
+        raw.to_string()
+    };
+    if decoded.is_empty() {
+        return Err("Empty path".to_string());
+    }
+    let candidate = to_abs_path(&decoded, cwd);
+    if candidate.exists() {
+        return Ok(candidate);
+    }
+    let stripped = strip_line_col(&decoded);
+    if stripped != decoded {
+        return Ok(to_abs_path(stripped, cwd));
+    }
+    Ok(candidate)
+}
+
+fn to_abs_path(path: &str, cwd: &str) -> PathBuf {
+    let expanded = expand_home(path);
+    if expanded.is_absolute() {
+        expanded
+    } else {
+        expand_home(cwd).join(expanded)
+    }
+}
+
+/// Strips trailing `:line` or `:line:col` suffixes (e.g. `src/App.tsx:42:10` -> `src/App.tsx`).
+fn strip_line_col(s: &str) -> &str {
+    let mut base = s;
+    for _ in 0..2 {
+        let Some((head, tail)) = base.rsplit_once(':') else { break };
+        if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) && !head.is_empty() {
+            base = head;
+        } else {
+            break;
+        }
+    }
+    base
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn open_os_target(target: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut cmd = std::process::Command::new("xdg-open");
+    cmd.arg(target)
+        .status()
+        .map_err(|e| e.to_string())
+        .and_then(|s| if s.success() { Ok(()) } else { Err(format!("open exited with {s}")) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,6 +299,24 @@ mod tests {
         assert_eq!(expand_home("~/project"), home.join("project"));
         assert_eq!(expand_home("~bob/x"), PathBuf::from("~bob/x"));
         assert_eq!(expand_home("/tmp"), PathBuf::from("/tmp"));
+    }
+
+    #[test]
+    fn resolves_file_urls_and_paths_with_line_numbers() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(resolve_local_path("file:///tmp", "~").unwrap(), PathBuf::from("/tmp"));
+        assert_eq!(
+            resolve_local_path("file://localhost/tmp/hello%20world#L10-L20", "~").unwrap(),
+            PathBuf::from("/tmp/hello world")
+        );
+        assert_eq!(
+            resolve_local_path("/tmp/demo.ts:42:10", "~").unwrap(),
+            PathBuf::from("/tmp/demo.ts")
+        );
+        assert_eq!(
+            resolve_local_path("src/App.tsx:18", "~/project").unwrap(),
+            home.join("project/src/App.tsx")
+        );
     }
 
     #[tokio::test]

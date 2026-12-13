@@ -10,7 +10,7 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Local, TimeZone};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,12 @@ const SUBAGENT_STALE: Duration = Duration::from_secs(30 * 60);
 const SUBAGENT_LINGER: Duration = Duration::from_secs(5 * 60);
 /// A "busy" Antigravity session with no step this long is shown idle.
 const AGY_STALE_MS: f64 = 10.0 * 60.0 * 1000.0;
+/// Live quota responses are cached briefly to avoid hammering upstream endpoints.
+const QUOTA_TTL: Duration = Duration::from_secs(30);
+/// Keep last known good quota briefly if a refresh fails (e.g. offline or 429).
+const QUOTA_STALE: Duration = Duration::from_secs(300);
+const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+const CLAUDE_USER_AGENT: &str = "claude-code/2.1.325";
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct SubAgent {
@@ -69,12 +75,36 @@ pub struct TokenWindow {
     pub oldest_ms: Option<f64>,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct QuotaWindow {
+    /// Percent used (0..=100).
+    pub used_pct: f64,
+    /// Server reset timestamp in epoch milliseconds, if provided.
+    pub resets_at_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct QuotaGroup {
+    pub name: String,
+    pub five_hour: Option<QuotaWindow>,
+    pub week: Option<QuotaWindow>,
+}
+
+/// Real quota from `/usage` (Claude OAuth API or `agy usage --json`).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Quota {
+    pub five_hour: Option<QuotaWindow>,
+    pub week: Option<QuotaWindow>,
+    pub groups: Vec<QuotaGroup>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct UsageReport {
     pub harness: &'static str,
     pub five_hour: TokenWindow,
     pub today: TokenWindow,
     pub week: TokenWindow,
+    pub quota: Option<Quota>,
 }
 
 /// Per-transcript incremental parse state for live sessions.
@@ -117,6 +147,8 @@ pub struct AgentTracker {
     agy_owner: Mutex<HashMap<PathBuf, (i32, String)>>,
     /// Usage file -> (mtime, size, entries); re-parsed only when the file changes.
     usage_files: Mutex<HashMap<PathBuf, (SystemTime, u64, Vec<UsageEntry>)>>,
+    /// Cached live quota per harness: (fetched_at, quota).
+    quota_cache: Mutex<HashMap<&'static str, (Instant, Option<Quota>)>>,
 }
 
 impl AgentTracker {
@@ -142,7 +174,7 @@ impl AgentTracker {
         out
     }
 
-    pub fn usage(&self) -> Vec<UsageReport> {
+    pub fn usage_local(&self) -> Vec<UsageReport> {
         let Some(home) = dirs::home_dir() else {
             return Vec::new();
         };
@@ -180,6 +212,54 @@ impl AgentTracker {
         let agy = report("antigravity", agy_usage_files(&home), parse_agy_usage_line);
         cache.retain(|path, _| seen_files.contains(path));
         vec![claude, agy]
+    }
+
+    /// Local token windows enriched with real server-side `/usage` quota when available.
+    pub async fn usage(self: std::sync::Arc<Self>) -> Vec<UsageReport> {
+        let local_tracker = self.clone();
+        let local_fut = tokio::task::spawn_blocking(move || local_tracker.usage_local());
+        let claude_fut = self.cached_quota("claude", fetch_claude_quota);
+        let agy_fut = self.cached_quota("antigravity", || async {
+            tokio::task::spawn_blocking(fetch_agy_quota).await.ok().flatten()
+        });
+        let (local, claude_quota, agy_quota) = tokio::join!(local_fut, claude_fut, agy_fut);
+        let mut reports = local.unwrap_or_default();
+        for r in &mut reports {
+            r.quota = match r.harness {
+                "claude" => claude_quota.clone(),
+                "antigravity" => agy_quota.clone(),
+                _ => None,
+            };
+        }
+        reports
+    }
+
+    async fn cached_quota<F, Fut>(&self, harness: &'static str, fetch: F) -> Option<Quota>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Option<Quota>>,
+    {
+        let cached = {
+            let map = self.quota_cache.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(harness).cloned()
+        };
+        if let Some((at, ref q)) = cached {
+            if at.elapsed() < QUOTA_TTL {
+                return q.clone();
+            }
+        }
+        let fetched = fetch().await;
+        let next = match fetched {
+            Some(q) => Some(q),
+            None => cached
+                .filter(|(at, q)| q.is_some() && at.elapsed() < QUOTA_STALE)
+                .and_then(|(_, q)| q),
+        };
+        self.quota_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(harness, (Instant::now(), next.clone()));
+        next
     }
 
     fn antigravity_sessions(
@@ -686,12 +766,17 @@ fn read_new_lines(path: &Path, offset: &mut u64, mut f: impl FnMut(&str)) {
 }
 
 /// Sums entries into rolling 5h, since-local-midnight and rolling 7d windows,
-/// counting each request once (first seen wins).
+/// counting each request once (last line for a key wins, matching streaming logs).
 fn windows(mut entries: Vec<UsageEntry>, now: f64, midnight: f64) -> UsageReport {
     entries.sort_by(|a, b| a.ts_ms.total_cmp(&b.ts_ms));
-    let mut seen = HashSet::new();
+    let mut by_key: HashMap<String, UsageEntry> = HashMap::new();
+    for e in entries {
+        by_key.insert(e.key.clone(), e);
+    }
+    let mut deduped: Vec<UsageEntry> = by_key.into_values().collect();
+    deduped.sort_by(|a, b| a.ts_ms.total_cmp(&b.ts_ms));
     let (mut five_hour, mut today, mut week) = Default::default();
-    for e in entries.into_iter().filter(|e| seen.insert(e.key.clone())) {
+    for e in deduped {
         for (window, since) in [
             (&mut five_hour, now - 5.0 * 3600.0 * 1000.0),
             (&mut today, midnight),
@@ -717,7 +802,140 @@ fn windows(mut entries: Vec<UsageEntry>, now: f64, midnight: f64) -> UsageReport
         five_hour,
         today,
         week,
+        quota: None,
     }
+}
+
+// ---------- live /usage quota ----------
+
+fn extract_claude_token(raw: &str, now: f64) -> Option<String> {
+    let v: Value = serde_json::from_str(raw).ok()?;
+    let oauth = v.get("claudeAiOauth")?;
+    if let Some(exp) = oauth.get("expiresAt").and_then(Value::as_f64) {
+        if exp > 0.0 && exp <= now {
+            return None;
+        }
+    }
+    oauth
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn claude_oauth_token() -> Option<String> {
+    let now = now_ms();
+    // On macOS, Keychain holds the refreshed token; ~/.claude/.credentials.json can be stale.
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("security")
+            .args(["find-generic-password", "-s", "Claude Code-credentials", "-w"])
+            .output()
+        {
+            if out.status.success() {
+                let raw = String::from_utf8_lossy(&out.stdout);
+                if let Some(tok) = extract_claude_token(raw.trim(), now) {
+                    return Some(tok);
+                }
+            }
+        }
+    }
+    let home = dirs::home_dir()?;
+    let raw = fs::read_to_string(home.join(".claude/.credentials.json")).ok()?;
+    extract_claude_token(&raw, now)
+}
+
+fn parse_claude_quota(body: &str) -> Option<Quota> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let window = |key: &str| -> Option<QuotaWindow> {
+        let obj = v.get(key)?.as_object()?;
+        let used_pct = obj.get("utilization")?.as_f64()?.clamp(0.0, 100.0);
+        let resets_at_ms = obj.get("resets_at").and_then(Value::as_str).and_then(parse_iso_ms);
+        Some(QuotaWindow { used_pct, resets_at_ms })
+    };
+    let five_hour = window("five_hour");
+    let week = window("seven_day");
+    if five_hour.is_none() && week.is_none() {
+        return None;
+    }
+    Some(Quota { five_hour, week, groups: Vec::new() })
+}
+
+async fn fetch_claude_quota() -> Option<Quota> {
+    let token = tokio::task::spawn_blocking(claude_oauth_token).await.ok()??;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .ok()?;
+    let resp = client
+        .get(CLAUDE_USAGE_URL)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("anthropic-beta", "oauth-2025-04-20")
+        .header("User-Agent", CLAUDE_USER_AGENT)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = resp.text().await.ok()?;
+    parse_claude_quota(&body)
+}
+
+fn parse_agy_quota(stdout: &str) -> Option<Quota> {
+    let v: Value = serde_json::from_str(stdout).ok()?;
+    let raw_groups = v.pointer("/command/data/groups")?.as_array()?;
+    let mut groups = Vec::new();
+    for g in raw_groups {
+        let Some(name) = g.get("name").and_then(Value::as_str) else { continue };
+        let mut five_hour = None;
+        let mut week = None;
+        if let Some(buckets) = g.get("buckets").and_then(Value::as_array) {
+            for b in buckets {
+                let Some(rem) = b.get("remaining_fraction").and_then(Value::as_f64) else { continue };
+                let qw = QuotaWindow {
+                    used_pct: ((1.0 - rem) * 100.0).clamp(0.0, 100.0),
+                    resets_at_ms: b.get("reset_time").and_then(Value::as_str).and_then(parse_iso_ms),
+                };
+                match b.get("window").and_then(Value::as_str) {
+                    Some("5h") => five_hour = Some(qw),
+                    Some("weekly") => week = Some(qw),
+                    _ => {}
+                }
+            }
+        }
+        if five_hour.is_some() || week.is_some() {
+            groups.push(QuotaGroup { name: name.to_string(), five_hour, week });
+        }
+    }
+    if groups.is_empty() {
+        return None;
+    }
+    let pick = |sel: fn(&QuotaGroup) -> Option<&QuotaWindow>| -> Option<QuotaWindow> {
+        groups
+            .iter()
+            .filter_map(sel)
+            .max_by(|a, b| a.used_pct.total_cmp(&b.used_pct))
+            .cloned()
+    };
+    Some(Quota {
+        five_hour: pick(|g| g.five_hour.as_ref()),
+        week: pick(|g| g.week.as_ref()),
+        groups,
+    })
+}
+
+fn fetch_agy_quota() -> Option<Quota> {
+    let bin = crate::runtime::find_binary("agy").unwrap_or_else(|| PathBuf::from("agy"));
+    let out = std::process::Command::new(bin)
+        .args(["usage", "--json"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_agy_quota(&String::from_utf8_lossy(&out.stdout))
 }
 
 #[cfg(unix)]
@@ -830,27 +1048,82 @@ mod tests {
     }
 
     #[test]
-    fn windows_split_by_time_and_count_each_request_once() {
+    fn windows_split_by_time_and_keep_last_streaming_entry() {
         let h = 3600.0 * 1000.0;
         let now = 100.0 * h;
-        let e = |key: &str, hours_ago: f64, input: u64| UsageEntry {
+        let e = |key: &str, hours_ago: f64, input: u64, output: u64| UsageEntry {
             key: key.into(),
             ts_ms: now - hours_ago * h,
             input,
-            output: 1,
+            output,
             cache_write: 0,
             cache_read: 100,
         };
         let r = windows(
-            vec![e("a", 1.0, 10), e("a", 1.0, 10), e("b", 6.0, 20), e("c", 200.0, 99)],
+            vec![
+                e("a", 1.0, 10, 1),
+                e("a", 0.99, 10, 9), // final streaming chunk for request "a"
+                e("b", 6.0, 20, 1),
+                e("c", 200.0, 99, 1),
+            ],
             now,
             now - 8.0 * h,
         );
         assert_eq!(r.five_hour.input, 10);
+        assert_eq!(r.five_hour.output, 9);
         assert_eq!(r.today.input, 30);
         assert_eq!(r.week.input, 30);
-        assert_eq!(r.five_hour.effective, 10 + 10 + 1);
+        assert_eq!(r.five_hour.effective, 10 + 10 + 9);
         assert_eq!(r.week.oldest_ms, Some(now - 6.0 * h));
+    }
+
+    #[test]
+    fn parses_claude_oauth_quota_and_rejects_expired_tokens() {
+        let body = r#"{
+            "five_hour": {"utilization": 50.0, "resets_at": "2026-12-10T13:10:00Z"},
+            "seven_day": {"utilization": 72.0, "resets_at": "2026-12-14T04:00:00Z"}
+        }"#;
+        let q = parse_claude_quota(body).unwrap();
+        assert_eq!(q.five_hour.as_ref().unwrap().used_pct, 50.0);
+        assert_eq!(q.five_hour.as_ref().unwrap().resets_at_ms, parse_iso_ms("2026-12-10T13:10:00Z"));
+        assert_eq!(q.week.as_ref().unwrap().used_pct, 72.0);
+        assert!(q.groups.is_empty());
+
+        let cred = r#"{"claudeAiOauth":{"accessToken":"tok","expiresAt":1000}}"#;
+        assert_eq!(extract_claude_token(cred, 500.0).as_deref(), Some("tok"));
+        assert_eq!(extract_claude_token(cred, 1500.0), None);
+    }
+
+    #[test]
+    fn parses_agy_usage_json_and_picks_highest_used_group() {
+        let body = r#"{
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {"window": "weekly", "remaining_fraction": 0.92, "reset_time": "2026-12-15T17:48:06Z"},
+                                {"window": "5h", "remaining_fraction": 0.90, "reset_time": "2026-12-10T14:33:29Z"}
+                            ]
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "buckets": [
+                                {"window": "weekly", "remaining_fraction": 1.0},
+                                {"window": "5h", "remaining_fraction": 0.60, "reset_time": "2026-12-10T15:00:00Z"}
+                            ]
+                        }
+                    ]
+                }
+            }
+        }"#;
+        let q = parse_agy_quota(body).unwrap();
+        assert_eq!(q.groups.len(), 2);
+        assert!((q.five_hour.as_ref().unwrap().used_pct - 40.0).abs() < 1e-6);
+        assert!((q.week.as_ref().unwrap().used_pct - 8.0).abs() < 1e-6);
+        assert_eq!(q.week.as_ref().unwrap().resets_at_ms, parse_iso_ms("2026-12-15T17:48:06Z"));
     }
 
     #[test]

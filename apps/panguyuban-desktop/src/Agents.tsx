@@ -6,11 +6,14 @@ import {
   agentUsage,
   killAgent,
   openAgentFolder,
+  QuotaWindow,
   revealAgent,
   TokenWindow,
   UsageReport,
 } from "./api";
 import { FilterTabs, Icon } from "./ui";
+import antigravityLogo from "./assets/antigravity-logo.svg";
+import geminiLogo from "./assets/gemini-logo.svg";
 import { isReviewInFlight, useReviewInFlight } from "./Builder";
 import { ROLE_LABEL, reviewSummary, type TeamReview } from "./team_review";
 import { RosterDetail, RosterList, useRoster } from "./Roster";
@@ -30,7 +33,26 @@ export function useAgents(active: boolean, enabled = true) {
   const [refreshing, setRefreshing] = useState(false);
   // Lives here so the sidebar can open a session in the Agents view.
   const [selectedId, setSelectedId] = useState("");
+  const [presets, setPresets] = useState<Record<Harness, string>>(() => {
+    try {
+      return { ...DEFAULT_PRESET, ...JSON.parse(localStorage.getItem(PRESET_KEY) ?? "{}") };
+    } catch {
+      return DEFAULT_PRESET;
+    }
+  });
   const usageAt = useRef(0);
+
+  function setPreset(harness: Harness, name: string) {
+    setPresets((prev) => {
+      const next = { ...prev, [harness]: name };
+      try {
+        localStorage.setItem(PRESET_KEY, JSON.stringify(next));
+      } catch {
+        // storage unavailable: preset resets next launch
+      }
+      return next;
+    });
+  }
 
   async function loadSessions() {
     try {
@@ -65,7 +87,9 @@ export function useAgents(active: boolean, enabled = true) {
   useEffect(() => {
     if (!active || !enabled) return;
     if (Date.now() - usageAt.current > 15_000) void loadUsage();
-    const timer = setInterval(loadUsage, USAGE_POLL_MS);
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void loadUsage();
+    }, USAGE_POLL_MS);
     return () => clearInterval(timer);
   }, [active, enabled]);
 
@@ -77,7 +101,7 @@ export function useAgents(active: boolean, enabled = true) {
 
   const waiting = sessions.filter((s) => s.status === "waiting").length;
   const busy = sessions.filter((s) => s.status === "busy").length;
-  return { sessions, usage, error, refreshing, refresh, waiting, busy, selectedId, setSelectedId };
+  return { sessions, usage, presets, setPreset, error, refreshing, refresh, waiting, busy, selectedId, setSelectedId };
 }
 
 type AgentsState = ReturnType<typeof useAgents>;
@@ -248,8 +272,16 @@ export function AgentsView(props: {
                               </span>
                             </span>
                             <span className="agents-meta">
-                              <span>{s.harness === "claude" ? "Claude" : "Antigravity"}</span>
-                              {shortModel(s.model) && <span>{shortModel(s.model)}</span>}
+                              <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                <HarnessIcon harness={s.harness} size={12} />
+                                {s.harness === "claude" ? "Claude" : "Antigravity"}
+                              </span>
+                              {shortModel(s.model) && (
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                  {s.model?.toLowerCase().includes("gemini") && <HarnessIcon harness="gemini" size={12} />}
+                                  {shortModel(s.model)}
+                                </span>
+                              )}
                               <span className="agents-meta-path">{shortPath(s.cwd)}</span>
                             </span>
                             {running > 0 && (
@@ -266,7 +298,13 @@ export function AgentsView(props: {
               ))
             )}
 
-            <UsageMeters usage={usage} sessions={sessions} now={now} />
+            <UsageMeters
+              usage={usage}
+              sessions={sessions}
+              presets={props.agents.presets}
+              onPresetChange={props.agents.setPreset}
+              now={now}
+            />
           </>
         ) : (
           <>
@@ -648,32 +686,24 @@ function AgentDetail({
 function UsageMeters({
   usage,
   sessions,
+  presets,
+  onPresetChange,
   now,
 }: {
   usage: UsageReport[];
   sessions: AgentSession[];
+  presets: Record<Harness, string>;
+  onPresetChange: (harness: Harness, name: string) => void;
   now: number;
 }) {
   const [harness, setHarness] = useState<Harness>("claude");
-  const [presets, setPresets] = useState<Record<Harness, string>>(() => {
-    try {
-      return { ...DEFAULT_PRESET, ...JSON.parse(localStorage.getItem(PRESET_KEY) ?? "{}") };
-    } catch {
-      return DEFAULT_PRESET;
-    }
-  });
+  const [groupName, setGroupName] = useState("");
   const report = usage.find((u) => u.harness === harness);
-  const preset = PRESETS[harness].find((p) => p.name === presets[harness]) ?? PRESETS[harness][0];
-
-  function choosePreset(name: string) {
-    const next = { ...presets, [harness]: name };
-    setPresets(next);
-    try {
-      localStorage.setItem(PRESET_KEY, JSON.stringify(next));
-    } catch {
-      // storage unavailable: preset resets next launch
-    }
-  }
+  const preset = presetFor(harness, presets);
+  const groups = report?.quota?.groups ?? [];
+  const activeGroup = groups.find((g) => g.name === groupName) ?? groups[0] ?? null;
+  const fiveQuota = activeGroup ? activeGroup.five_hour : (report?.quota?.five_hour ?? null);
+  const weekQuota = activeGroup ? activeGroup.week : (report?.quota?.week ?? null);
 
   return (
     <div className="usage-card" aria-label="Agent usage limits">
@@ -687,21 +717,54 @@ function UsageMeters({
             { value: "antigravity", label: "Antigravity", count: sessions.filter((x) => x.harness === "antigravity").length },
           ]}
         />
-        <label className="usage-preset">
-          <span className="visually-hidden">Plan</span>
-          <select value={preset.name} onChange={(e) => choosePreset(e.target.value)}>
-            {PRESETS[harness].map((p) => (
-              <option key={p.name} value={p.name}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        {groups.length > 1 && activeGroup ? (
+          <label className="usage-preset" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            <HarnessIcon
+              harness={activeGroup.name.toLowerCase().includes("gemini") ? "gemini" : "claude"}
+              size={13}
+            />
+            <span className="visually-hidden">Model group</span>
+            <select value={activeGroup.name} onChange={(e) => setGroupName(e.target.value)}>
+              {groups.map((g) => (
+                <option key={g.name} value={g.name}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : !report?.quota ? (
+          <label className="usage-preset">
+            <span className="visually-hidden">Plan</span>
+            <select value={preset.name} onChange={(e) => onPresetChange(harness, e.target.value)}>
+              {PRESETS[harness].map((p) => (
+                <option key={p.name} value={p.name}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <span className="footer-reset">/usage</span>
+        )}
       </div>
       {report ? (
         <>
-          <Meter label="5-hour window" window={report.five_hour} limit={preset.fiveHour} resetAfterMs={5 * 3600e3} now={now} />
-          <Meter label="Week" window={report.week} limit={preset.week} resetAfterMs={7 * 24 * 3600e3} now={now} />
+          <Meter
+            label="5-hour window"
+            window={report.five_hour}
+            quota={fiveQuota}
+            limit={preset.fiveHour}
+            resetAfterMs={FIVE_HOUR_MS}
+            now={now}
+          />
+          <Meter
+            label="Week"
+            window={report.week}
+            quota={weekQuota}
+            limit={preset.week}
+            resetAfterMs={WEEK_MS}
+            now={now}
+          />
           <dl className="usage-today">
             <div>
               <dt>Today</dt>
@@ -728,10 +791,150 @@ function UsageMeters({
   );
 }
 
-function Meter(props: { label: string; window: TokenWindow; limit: number; resetAfterMs: number; now: number }) {
-  const pct = Math.min(100, Math.round((props.window.effective / props.limit) * 100));
+const FIVE_HOUR_MS = 5 * 3600e3;
+const WEEK_MS = 7 * 24 * 3600e3;
+
+function presetFor(harness: Harness, presets: Record<Harness, string>) {
+  return PRESETS[harness].find((p) => p.name === presets[harness]) ?? PRESETS[harness][0];
+}
+
+function meterMetrics(
+  window: TokenWindow,
+  limit: number,
+  resetAfterMs: number,
+  now: number,
+  quota?: QuotaWindow | null
+) {
+  const pct = quota
+    ? Math.min(100, Math.max(0, Math.round(quota.used_pct)))
+    : Math.min(100, Math.round((window.effective / limit) * 100));
   const level = pct >= 90 ? "high" : pct >= 70 ? "mid" : "low";
-  const resetIn = props.window.oldest_ms ? props.window.oldest_ms + props.resetAfterMs - props.now : null;
+  const resetIn = quota
+    ? quota.resets_at_ms !== null
+      ? quota.resets_at_ms - now
+      : null
+    : window.oldest_ms
+      ? window.oldest_ms + resetAfterMs - now
+      : null;
+  return { pct, level, resetIn };
+}
+
+export function HarnessIcon({ harness, size = 14 }: { harness: Harness | "gemini"; size?: number }) {
+  if (harness === "claude") {
+    return (
+      <svg className="footer-harness-icon footer-harness-icon--claude" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+        <path d="M8 2v12 M2 8h12 M3.8 3.8l8.4 8.4 M12.2 3.8l-8.4 8.4" />
+      </svg>
+    );
+  }
+  const src = harness === "gemini" ? geminiLogo : antigravityLogo;
+  return (
+    <img
+      src={src}
+      width={size}
+      height={size}
+      alt=""
+      aria-hidden="true"
+      className="footer-harness-icon footer-harness-icon--agy"
+    />
+  );
+}
+
+/** Compact bottom status bar: inline agent limit meters on the left, gear icon for Settings on the right. */
+export function AgentFooter(props: {
+  agents: AgentsState;
+  showLimits: boolean;
+  settingsActive: boolean;
+  onOpenAgents: () => void;
+  onOpenSettings: () => void;
+}) {
+  const now = useNow(30_000);
+  return (
+    <footer className="app-footer" aria-label="Agent limits and settings">
+      {props.showLimits && (
+        <div className="footer-limits">
+          {props.agents.usage.map((report) => {
+            const preset = presetFor(report.harness, props.agents.presets);
+            const five = meterMetrics(report.five_hour, preset.fiveHour, FIVE_HOUR_MS, now, report.quota?.five_hour);
+            const week = meterMetrics(report.week, preset.week, WEEK_MS, now, report.quota?.week);
+            const label = report.harness === "claude" ? "Claude" : "Antigravity";
+            const source = report.quota ? "/usage" : preset.name;
+            const fiveReset = five.resetIn !== null && five.resetIn > 0 ? ` ${duration(five.resetIn)}` : "";
+            const weekReset = week.resetIn !== null && week.resetIn > 0 ? ` ${duration(week.resetIn)}` : "";
+            return (
+              <button
+                key={report.harness}
+                type="button"
+                className="footer-limit"
+                title={`${label} (${source}) — 5h: ${five.pct}%${fiveReset}, Week: ${week.pct}%${weekReset}`}
+                onClick={props.onOpenAgents}
+              >
+                <HarnessIcon harness={report.harness} />
+                <span
+                  className="footer-bar"
+                  role="meter"
+                  aria-label={`${label} 5-hour usage`}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={five.pct}
+                >
+                  <span
+                    className="footer-bar-fill"
+                    data-level={five.level}
+                    style={{ transform: `scaleX(${five.pct / 100})` }}
+                  />
+                </span>
+                <span className="footer-stat">
+                  {five.pct}%{fiveReset && <span className="footer-reset">{fiveReset}</span>}
+                </span>
+                <span className="footer-sep" aria-hidden="true">·</span>
+                <span className="footer-stat">
+                  {week.pct}%{weekReset && <span className="footer-reset">{weekReset}</span>}
+                </span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            className="footer-icon-btn"
+            aria-label="Refresh agent limits"
+            title="Refresh agent limits"
+            disabled={props.agents.refreshing}
+            onClick={() => void props.agents.refresh()}
+          >
+            <Icon name="refresh" size={13} />
+          </button>
+        </div>
+      )}
+      <div className="footer-actions">
+        <button
+          type="button"
+          className="footer-icon-btn footer-settings-btn"
+          data-current={props.settingsActive || undefined}
+          aria-current={props.settingsActive ? "page" : undefined}
+          aria-label="Settings"
+          title="Settings"
+          onClick={props.onOpenSettings}
+        >
+          <Icon name="settings" size={15} />
+        </button>
+      </div>
+    </footer>
+  );
+}
+
+function Meter(props: {
+  label: string;
+  window: TokenWindow;
+  quota?: QuotaWindow | null;
+  limit: number;
+  resetAfterMs: number;
+  now: number;
+}) {
+  const { pct, level, resetIn } = meterMetrics(props.window, props.limit, props.resetAfterMs, props.now, props.quota);
+  const valueText = props.quota
+    ? `${pct}% used`
+    : `${pct}% used, ${compact(props.window.effective)} of ${compact(props.limit)}`;
   return (
     <div className="meter">
       <div className="meter-label">
@@ -746,7 +949,7 @@ function Meter(props: { label: string; window: TokenWindow; limit: number; reset
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={pct}
-        aria-valuetext={`${pct}% used, ${compact(props.window.effective)} of ${compact(props.limit)}`}
+        aria-valuetext={valueText}
       >
         <span className="meter-fill" data-level={level} style={{ transform: `scaleX(${pct / 100})` }} />
       </div>

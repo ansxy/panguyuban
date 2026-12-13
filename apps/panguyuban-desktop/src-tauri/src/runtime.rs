@@ -97,7 +97,7 @@ fn search_paths() -> Vec<PathBuf> {
     ]
 }
 
-fn find_binary(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_binary(name: &str) -> Option<PathBuf> {
     for dir in search_paths() {
         let full = dir.join(name);
         if is_executable(&full) {
@@ -120,7 +120,7 @@ fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
-fn joined_path_env() -> String {
+pub(crate) fn joined_path_env() -> String {
     search_paths()
         .into_iter()
         .map(|p| p.to_string_lossy().into_owned())

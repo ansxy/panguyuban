@@ -318,11 +318,29 @@ export interface TokenWindow {
   oldest_ms: number | null;
 }
 
+export interface QuotaWindow {
+  used_pct: number;
+  resets_at_ms: number | null;
+}
+
+export interface QuotaGroup {
+  name: string;
+  five_hour: QuotaWindow | null;
+  week: QuotaWindow | null;
+}
+
+export interface Quota {
+  five_hour: QuotaWindow | null;
+  week: QuotaWindow | null;
+  groups: QuotaGroup[];
+}
+
 export interface UsageReport {
   harness: "claude" | "antigravity";
   five_hour: TokenWindow;
   today: TokenWindow;
   week: TokenWindow;
+  quota: Quota | null;
 }
 
 export async function agentSessions(): Promise<AgentSession[]> {
@@ -534,6 +552,16 @@ export interface TermInfo {
 /** The pane's foreground program and folder, for its header. */
 export function termInfo(id: number): Promise<TermInfo> {
   return window.__TAURI_INTERNALS__!.invoke<TermInfo>("term_info", { id });
+}
+
+/** Opens a web link, file:// URL, or local file/folder path clicked in a terminal pane. */
+export async function termOpenTarget(target: string, cwd: string): Promise<void> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<void>("term_open_target", { target, cwd });
+  }
+  if (/^https?:\/\//.test(target)) {
+    window.open(target, "_blank", "noreferrer");
+  }
 }
 
 export interface SpaceStatus {
@@ -982,4 +1010,120 @@ export async function morningCheckRun(): Promise<MorningCheckState> {
     return window.__TAURI_INTERNALS__.invoke<MorningCheckState>("morning_check_run");
   }
   throw new Error("Morning check requires the desktop app");
+}
+
+// ---------- Bots ----------
+
+export type BotHarness = "claude" | "antigravity";
+export type BotPermissionMode = "read_only" | "auto" | "bypass";
+
+export interface BotAssignedAgent {
+  kind: "roster" | "bot";
+  id: string;
+  mode: "handoff" | "delegate";
+}
+
+export interface BotSchedule {
+  enabled: boolean;
+  cron: string;
+}
+
+export interface BotConfig {
+  id: string;
+  name: string;
+  description: string;
+  specialtyPrompt: string;
+  taskPrompt: string;
+  harness: BotHarness;
+  model: string | null;
+  permissionMode: BotPermissionMode;
+  cwd: string;
+  skills: string[];
+  plugins: string[];
+  mcps: string[];
+  assignedAgent: BotAssignedAgent | null;
+  schedule: BotSchedule;
+  timeoutSecs: number;
+}
+
+export interface BotRun {
+  id: string;
+  botId: string;
+  targetLabel: string | null;
+  trigger: "manual" | "cron" | "handoff";
+  harness: BotHarness;
+  status: "running" | "succeeded" | "failed" | "stopped";
+  startedAtMs: number;
+  finishedAtMs: number | null;
+  output: string;
+  error: string | null;
+  handoffRunId: string | null;
+}
+
+export interface CapabilityItem {
+  name: string;
+  source: string;
+  path: string;
+  harness: string;
+}
+
+export interface DiscoveredCapabilities {
+  skills: CapabilityItem[];
+  plugins: CapabilityItem[];
+  mcps: CapabilityItem[];
+}
+
+export async function botsList(): Promise<BotConfig[]> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<BotConfig[]>("bots_list");
+  }
+  return [];
+}
+
+export async function botsSave(bot: BotConfig): Promise<BotConfig[]> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<BotConfig[]>("bots_save", { bot });
+  }
+  return [bot];
+}
+
+export async function botsDelete(id: string): Promise<BotConfig[]> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<BotConfig[]>("bots_delete", { id });
+  }
+  return [];
+}
+
+export async function botsRuns(): Promise<BotRun[]> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<BotRun[]>("bots_runs");
+  }
+  return [];
+}
+
+export async function botsDiscoverCapabilities(): Promise<DiscoveredCapabilities> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<DiscoveredCapabilities>("bots_discover_capabilities");
+  }
+  return { skills: [], plugins: [], mcps: [] };
+}
+
+export async function botsRunNow(id: string): Promise<BotRun> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<BotRun>("bots_run_now", { id });
+  }
+  throw new Error("Running bots requires the desktop app");
+}
+
+export async function botsStop(id: string): Promise<void> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<void>("bots_stop", { id });
+  }
+}
+
+export async function botsTerminalCommand(id: string): Promise<string> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<string>("bots_terminal_command", { id });
+  }
+  throw new Error("Opening a bot in terminal requires the desktop app");
 }

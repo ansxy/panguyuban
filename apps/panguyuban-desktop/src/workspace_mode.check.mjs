@@ -21,6 +21,7 @@ assert.deepEqual(presetFeaturesForMode("developer"), {
   design: true,
   requests: true,
   memory: true,
+  tools: true,
 });
 assert.deepEqual(presetFeaturesForMode("non-developer"), {
   tickets: true,
@@ -32,6 +33,7 @@ assert.deepEqual(presetFeaturesForMode("non-developer"), {
   design: true,
   requests: false,
   memory: false,
+  tools: true,
 });
 
 // Mode feature allowance.
@@ -42,16 +44,17 @@ assert.equal(isFeatureAllowedInMode("requests", "non-developer"), false);
 assert.equal(isFeatureAllowedInMode("memory", "non-developer"), false);
 assert.equal(isFeatureAllowedInMode("prototypes", "non-developer"), true);
 assert.equal(isFeatureAllowedInMode("tickets", "non-developer"), true);
+assert.equal(isFeatureAllowedInMode("tools", "non-developer"), true);
 assert.equal(isFeatureAllowedInMode("prs", "developer"), true);
 
 // Overview widgets per mode.
 assert.deepEqual(
   availableOverviewWidgets("non-developer").map((w) => w.key),
-  ["meetings", "morningCheck", "prototypes", "tickets"]
+  ["meetings", "bots", "prototypes", "tickets"]
 );
 assert.deepEqual(
   availableOverviewWidgets("developer").map((w) => w.key),
-  ["meetings", "morningCheck", "prototypes", "tickets", "agents", "runtime", "reviewPrs", "mergePrs"]
+  ["meetings", "bots", "prototypes", "tickets", "agents", "runtime", "reviewPrs", "mergePrs"]
 );
 
 // Visible widgets require mode allowance + feature ON + widget pref ON.
@@ -59,18 +62,18 @@ const nonDevFeatures = presetFeaturesForMode("non-developer");
 const nonDevPrefs = defaultOverviewWidgets("non-developer");
 assert.deepEqual(
   visibleOverviewWidgets("non-developer", nonDevFeatures, nonDevPrefs),
-  ["meetings", "morningCheck", "prototypes", "tickets"]
+  ["meetings", "bots", "prototypes", "tickets"]
 );
 // Switching Non-Developer -> Developer using saved non-dev widget defaults shows dev cards immediately.
 assert.deepEqual(
   visibleOverviewWidgets("developer", presetFeaturesForMode("developer"), nonDevPrefs),
-  ["meetings", "morningCheck", "prototypes", "tickets", "agents", "runtime", "reviewPrs", "mergePrs"]
+  ["meetings", "bots", "prototypes", "tickets", "agents", "runtime", "reviewPrs", "mergePrs"]
 );
 assert.deepEqual(
   visibleOverviewWidgets(
     "non-developer",
     { ...nonDevFeatures, tickets: false },
-    { ...nonDevPrefs, prototypes: false, morningCheck: false }
+    { ...nonDevPrefs, prototypes: false, bots: false }
   ),
   ["meetings"]
 );
@@ -78,7 +81,7 @@ assert.deepEqual(
   visibleOverviewWidgets(
     "non-developer",
     { ...nonDevFeatures, meetings: false, prototypes: false, tickets: false },
-    { ...nonDevPrefs, morningCheck: false }
+    { ...nonDevPrefs, bots: false }
   ),
   []
 );

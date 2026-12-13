@@ -4,7 +4,7 @@ export type WorkspaceMode = "developer" | "non-developer";
 
 export type OverviewWidgetKey =
   | "meetings"
-  | "morningCheck"
+  | "bots"
   | "prototypes"
   | "tickets"
   | "agents"
@@ -27,7 +27,7 @@ const DEV_ONLY_FEATURES = new Set<FeatureKey>(["prs", "agents", "runtime", "requ
 
 export const OVERVIEW_WIDGETS: OverviewWidgetDef[] = [
   { key: "meetings", label: "Meetings & calendar", feature: "meetings" },
-  { key: "morningCheck", label: "Node.js security" },
+  { key: "bots", label: "Bots" },
   { key: "prototypes", label: "Recent prototypes", feature: "prototypes" },
   { key: "tickets", label: "My tickets in progress", feature: "tickets" },
   { key: "agents", label: "Agents", feature: "agents", devOnly: true },
@@ -48,6 +48,7 @@ export function presetFeaturesForMode(mode: WorkspaceMode): Record<FeatureKey, b
     design: true,
     requests: isDev,
     memory: isDev,
+    tools: true,
   };
 }
 
@@ -64,7 +65,7 @@ export function availableOverviewWidgets(mode: WorkspaceMode): OverviewWidgetDef
 export function defaultOverviewWidgets(_mode: WorkspaceMode): Record<OverviewWidgetKey, boolean> {
   return {
     meetings: true,
-    morningCheck: true,
+    bots: true,
     prototypes: true,
     tickets: true,
     agents: true,

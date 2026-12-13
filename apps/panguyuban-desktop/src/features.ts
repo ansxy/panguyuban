@@ -9,7 +9,7 @@ import {
   type WorkspaceMode,
 } from "./workspace_mode";
 
-export type FeatureKey = "tickets" | "prs" | "agents" | "runtime" | "meetings" | "prototypes" | "design" | "requests" | "memory";
+export type FeatureKey = "tickets" | "prs" | "agents" | "runtime" | "meetings" | "prototypes" | "design" | "requests" | "memory" | "tools";
 
 export const FEATURES: { key: FeatureKey; label: string; what: string; cost?: string }[] = [
   { key: "tickets", label: "Tickets", what: "Tickets from your tracker in the sidebar and on Overview." },
@@ -41,6 +41,7 @@ export const FEATURES: { key: FeatureKey; label: string; what: string; cost?: st
   { key: "design", label: "Design", what: "A board for prototype screens and diagrams." },
   { key: "requests", label: "Requests", what: "HTTP client for your endpoints." },
   { key: "memory", label: "Memory", what: "One note about you for every agent, and handoffs between them." },
+  { key: "tools", label: "Tools", what: "Local offline utilities: JSON Prettier, Image to PDF, and Split PDF." },
 ];
 
 const KEY = "panguyuban.features";

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AgentSession, CalendarEvent, calendarEvents, folderList, openMeeting, PullRequest, Ticket } from "./api";
-import { duration, shortPath, useNow } from "./Agents";
+import { duration, HarnessIcon, shortPath, useNow } from "./Agents";
+import { type BotsState } from "./Bots";
 import { type RuntimeState } from "./Runtime";
 import { type Project, stagesFor } from "./builder_flow";
 import type { FeatureKey } from "./features";
@@ -14,7 +15,6 @@ import {
   type TicketFolderMap,
 } from "./ticket_folders";
 import { Icon } from "./ui";
-import { MorningCheckCard, type MorningCheckController } from "./MorningCheck";
 import {
   availableOverviewWidgets,
   defaultOverviewWidgets,
@@ -38,7 +38,7 @@ export function OverviewView(props: {
   mergePrs: PullRequest[];
   agents: AgentSession[];
   runtime?: RuntimeState;
-  morningCheck?: MorningCheckController;
+  bots?: BotsState;
   prototypes?: Project[];
   /** `~`-relative folders the user works in (spaces, agents, configured repo). */
   knownFolders: string[];
@@ -46,6 +46,7 @@ export function OverviewView(props: {
   onOpenTicket: (key: string) => void;
   onOpenPr: (pr: PullRequest, view: "review" | "merge") => void;
   onOpenAgent: (sessionId: string) => void;
+  onOpenBot?: (botId?: string) => void;
   onOpenRuntime?: () => void;
   onOpenRuntimeContainer?: (id: string) => void;
   onOpenRuntimePort?: (pid: number) => void;
@@ -96,7 +97,7 @@ export function OverviewView(props: {
   const waiting = liveAgents.filter((a) => a.status === "waiting").length;
   const recentPrototypes = (props.prototypes ?? []).slice(0, 5);
   const anyCard =
-    visible.has("morningCheck") ||
+    visible.has("bots") ||
     visible.has("agents") ||
     visible.has("runtime") ||
     visible.has("reviewPrs") ||
@@ -195,8 +196,8 @@ export function OverviewView(props: {
 
           {anyCard && (
           <div className="overview-grid">
-            {visible.has("morningCheck") && props.morningCheck && (
-              <MorningCheckCard check={props.morningCheck} onOpenSettings={props.onOpenSettings} />
+            {visible.has("bots") && props.bots && (
+              <BotsOverviewCard bots={props.bots} onOpenBot={props.onOpenBot} />
             )}
             {visible.has("agents") && (
             <Card title="Agents" alert={waiting > 0} empty="No agents working">
@@ -849,4 +850,82 @@ const addMonths = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth()
 function monthGrid(month: Date): Date[] {
   const first = addDays(month, -((month.getDay() + 6) % 7));
   return Array.from({ length: 42 }, (_, i) => addDays(first, i));
+}
+
+/** Overview card showing configured bots and their latest run output, replacing the old Node.js check. */
+function BotsOverviewCard(props: { bots: BotsState; onOpenBot?: (botId?: string) => void }) {
+  const { bots } = props;
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  return (
+    <Card
+      title="Bots"
+      alert={bots.runningCount > 0}
+      empty="No bots configured yet"
+      action={
+        props.onOpenBot ? (
+          <button type="button" className="btn" onClick={() => props.onOpenBot?.()}>
+            Open Bots
+          </button>
+        ) : undefined
+      }
+    >
+      {bots.bots.map((bot) => {
+        const running = bots.runningBotIds.has(bot.id);
+        const lastRun = bots.runs.find((r) => r.botId === bot.id) ?? null;
+        const expanded = expandedId === bot.id;
+        const preview = lastRun?.error
+          ? lastRun.error
+          : lastRun?.output
+            ? lastRun.output.trim().split("\n")[0].slice(0, 140)
+            : null;
+        return (
+          <div key={bot.id} className="overview-bot-item">
+            <div className="overview-bot-head">
+              <button
+                type="button"
+                className="overview-bot-title"
+                onClick={() => props.onOpenBot?.(bot.id)}
+                title={bot.description || bot.name}
+              >
+                <HarnessIcon harness={bot.harness} size={13} />
+                <span>{bot.name || "Untitled bot"}</span>
+              </button>
+              <span className="bot-pill" data-status={running ? "running" : lastRun?.status ?? "idle"}>
+                {running ? "Running" : lastRun ? lastRun.status : "Ready"}
+              </span>
+              {running ? (
+                <button type="button" className="btn btn--danger" onClick={() => void bots.handleStop(bot.id)}>
+                  Stop
+                </button>
+              ) : (
+                <button type="button" className="btn" onClick={() => void bots.handleRun(bot.id)}>
+                  Run
+                </button>
+              )}
+            </div>
+            {lastRun && (
+              <div className="overview-bot-result">
+                <button
+                  type="button"
+                  className="overview-bot-preview"
+                  onClick={() => setExpandedId(expanded ? null : bot.id)}
+                >
+                  <span className={lastRun.error ? "bot-error" : "bot-muted"}>
+                    {preview || "(no output)"}
+                  </span>
+                  <span className="measured">{clock(lastRun.startedAtMs)}</span>
+                </button>
+                {expanded && (
+                  <pre className="bot-run-output">
+                    {lastRun.error ? `${lastRun.error}\n\n${lastRun.output}` : lastRun.output || "(no output)"}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </Card>
+  );
 }

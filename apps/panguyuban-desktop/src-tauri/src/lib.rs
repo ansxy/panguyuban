@@ -1,4 +1,5 @@
 mod agents;
+mod bots;
 mod builder;
 mod calendar;
 #[cfg(unix)]
@@ -651,13 +652,10 @@ async fn agent_sessions(tracker: tauri::State<'_, Tracker>) -> Result<Vec<agents
         .map_err(|e| e.to_string())
 }
 
-/// Token usage over the 5h / today / 7d windows, per harness.
+/// Token usage over the 5h / today / 7d windows, enriched with live `/usage` quota.
 #[tauri::command]
 async fn agent_usage(tracker: tauri::State<'_, Tracker>) -> Result<Vec<agents::UsageReport>, String> {
-    let tracker = tracker.inner().clone();
-    tokio::task::spawn_blocking(move || tracker.usage())
-        .await
-        .map_err(|e| e.to_string())
+    Ok(tracker.inner().clone().usage().await)
 }
 
 #[tauri::command]
@@ -850,6 +848,13 @@ fn term_info(terms: tauri::State<'_, terminal::Terminals>, id: u32) -> Result<te
     terms.info(id)
 }
 
+#[tauri::command]
+async fn term_open_target(target: String, cwd: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || terminal::open_target(&target, &cwd))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Branch, ahead/behind and GitHub repo of each space's folder.
 #[tauri::command]
 async fn space_status(paths: Vec<String>) -> Result<Vec<spaces::SpaceStatus>, String> {
@@ -991,6 +996,73 @@ fn morning_check_state(
 }
 
 #[tauri::command]
+fn bots_list(state: tauri::State<'_, DesktopController>) -> Result<Vec<bots::BotConfig>, String> {
+    bots::load_bots(&state.store)
+}
+
+#[tauri::command]
+fn bots_save(
+    state: tauri::State<'_, DesktopController>,
+    bot: bots::BotConfig,
+) -> Result<Vec<bots::BotConfig>, String> {
+    bots::save_bot(&state.store, bot)
+}
+
+#[tauri::command]
+fn bots_delete(
+    state: tauri::State<'_, DesktopController>,
+    manager: tauri::State<'_, Arc<bots::BotManager>>,
+    id: String,
+) -> Result<Vec<bots::BotConfig>, String> {
+    let _ = manager.stop_bot(&id);
+    bots::delete_bot(&state.store, &id)
+}
+
+#[tauri::command]
+fn bots_runs(state: tauri::State<'_, DesktopController>) -> Result<Vec<bots::BotRun>, String> {
+    bots::load_runs(&state.store)
+}
+
+#[tauri::command]
+async fn bots_discover_capabilities() -> Result<bots::DiscoveredCapabilities, String> {
+    tokio::task::spawn_blocking(bots::discover_capabilities)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn bots_run_now(
+    state: tauri::State<'_, DesktopController>,
+    manager: tauri::State<'_, Arc<bots::BotManager>>,
+    id: String,
+) -> Result<bots::BotRun, String> {
+    manager.run_bot(state.store.clone(), id, "manual", None, 0)
+}
+
+#[tauri::command]
+fn bots_stop(
+    manager: tauri::State<'_, Arc<bots::BotManager>>,
+    id: String,
+) -> Result<(), String> {
+    manager.stop_bot(&id)
+}
+
+#[tauri::command]
+fn bots_terminal_command(
+    state: tauri::State<'_, DesktopController>,
+    id: String,
+) -> Result<String, String> {
+    let all = bots::load_bots(&state.store)?;
+    let bot = all
+        .iter()
+        .find(|b| b.id == id)
+        .ok_or_else(|| format!("Bot '{id}' not found"))?;
+    let roster = bots::load_roster_entries(&state.store);
+    let home = dirs::home_dir().ok_or_else(|| "Could not find home directory".to_string())?;
+    Ok(bots::build_terminal_command(bot, &home, &roster, &all))
+}
+
+#[tauri::command]
 fn morning_check_save_config(
     state: tauri::State<'_, DesktopController>,
     config: morning_check::MorningCheckConfig,
@@ -1023,14 +1095,20 @@ pub fn run() {
         .or_else(|_| DesktopController::new_in_memory())
         .expect("Failed to initialize Panguyuban DesktopController");
 
+    let bot_manager = Arc::new(bots::BotManager::default());
+    let _ = bots::reconcile_stale_runs(&controller.store);
+    bot_manager.clone().start_scheduler(controller.store.clone());
+
     let builder = tauri::Builder::default();
     // macOS only: elsewhere Tauri adds no menu bar, and ⌘W is not a window shortcut.
     #[cfg(target_os = "macos")]
     let builder = builder.menu(app_menu);
+    let bot_manager_for_exit = bot_manager.clone();
     builder
         .manage(controller)
         .manage(Tracker::default())
         .manage(terminal::Terminals::default())
+        .manage(bot_manager)
         .on_menu_event(|app, event| {
             if event.id() == CLOSE_WINDOW {
                 use tauri::Manager;
@@ -1080,6 +1158,7 @@ pub fn run() {
             term_resize,
             term_close,
             term_info,
+            term_open_target,
             space_status,
             folder_list,
             folder_read_file,
@@ -1105,10 +1184,23 @@ pub fn run() {
             morning_check_state,
             morning_check_save_config,
             morning_check_run,
+            bots_list,
+            bots_save,
+            bots_delete,
+            bots_runs,
+            bots_discover_capabilities,
+            bots_run_now,
+            bots_stop,
+            bots_terminal_command,
             save_workspace_config
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Panguyuban Tauri desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building Panguyuban Tauri desktop application")
+        .run(move |_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                bot_manager_for_exit.stop_all();
+            }
+        });
 }
 
 const CLOSE_WINDOW: &str = "close-window";

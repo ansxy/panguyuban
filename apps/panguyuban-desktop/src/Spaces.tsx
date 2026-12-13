@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { type AgentSession, SpaceStatus, spaceStatus, type TermInfo } from "./api";
-import { shortModel, STATUS } from "./Agents";
+import { HarnessIcon, shortModel, STATUS } from "./Agents";
 import { maxId, parseSaved, snapshot } from "./spaces_saved";
 import { TerminalView } from "./Terminal";
 import { Icon } from "./ui";
@@ -288,7 +288,7 @@ export function useSpaces(sessions: AgentSession[], enabled = true) {
 
 export type SpacesState = ReturnType<typeof useSpaces>;
 
-/** Sidebar list of spaces: single-line folder rows, expanding agents only when active or waiting. */
+/** Sidebar list of spaces: single-line folder rows, staying expanded whenever an agent is present. */
 export function SidebarSpaces(props: {
   spaces: SpacesState;
   inTerminal?: boolean;
@@ -314,8 +314,7 @@ export function SidebarSpaces(props: {
             (a, b) => STATUS[a.session.status].rank - STATUS[b.session.status].rank
           );
           const waiting = agents.some((a) => a.session.status === "waiting");
-          const busy = agents.some((a) => a.session.status === "busy");
-          const showAgents = (selected || waiting) && agents.length > 0;
+          const showAgents = agents.length > 0;
           return (
             <div key={space.id} className="space-group">
               <div
@@ -340,11 +339,6 @@ export function SidebarSpaces(props: {
                       {s.ahead > 0 && `↑${s.ahead} `}
                       {s.behind > 0 && `↓${s.behind} `}
                       {s.branch}
-                    </span>
-                  )}
-                  {!showAgents && busy && (
-                    <span className="space-busy" aria-label="Agent working">
-                      {STATUS.busy.glyph}
                     </span>
                   )}
                 </button>
@@ -377,6 +371,8 @@ export function SidebarSpaces(props: {
                         <span className="status-glyph" aria-label={STATUS[a.status].label}>
                           {STATUS[a.status].glyph}
                         </span>
+                        <HarnessIcon harness={a.harness} size={12} />
+                        {a.model?.toLowerCase().includes("gemini") && <HarnessIcon harness="gemini" size={12} />}
                         <span className="space-agent-name">{a.name}</span>
                       </button>
                     );

@@ -4,7 +4,8 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { tokenColor } from "./theme";
-import { TermInfo, openMeeting, termClose, termInfo, termOpen, termRead, termResize, termWrite } from "./api";
+import { TermInfo, termClose, termInfo, termOpen, termOpenTarget, termRead, termResize, termWrite } from "./api";
+import { findPathLinks } from "./term_links";
 
 const INFO_POLL_MS = 1_500;
 
@@ -34,6 +35,8 @@ export function TerminalView(props: {
   onCloseRef.current = props.onClose;
   const onInfoRef = useRef(props.onInfo);
   onInfoRef.current = props.onInfo;
+  const cwdRef = useRef(props.cwd);
+  cwdRef.current = info?.cwd || props.cwd;
 
   useEffect(() => {
     const host = hostRef.current!;
@@ -48,14 +51,31 @@ export function TerminalView(props: {
       fontSize: 13,
       cursorBlink: true,
       theme: theme(),
-      // OSC 8 hyperlinks; xterm's default uses window.open, which the webview ignores.
-      linkHandler: { activate: (_e, url) => void openMeeting(url) },
+      // OSC 8 hyperlinks (http/https/file); xterm's default uses window.open, which the webview ignores.
+      linkHandler: { activate: (_e, url) => void termOpenTarget(url, cwdRef.current) },
     });
     const onTheme = () => (term.options.theme = theme());
     window.addEventListener("panguyuban:theme", onTheme);
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.loadAddon(new WebLinksAddon((_e, url) => void openMeeting(url)));
+    term.loadAddon(new WebLinksAddon((_e, url) => void termOpenTarget(url, cwdRef.current)));
+    const pathLinks = term.registerLinkProvider({
+      provideLinks(bufferLineNumber, callback) {
+        const line = term.buffer.active.getLine(bufferLineNumber - 1)?.translateToString(true) ?? "";
+        const matches = findPathLinks(line);
+        if (matches.length === 0) return callback(undefined);
+        callback(
+          matches.map((m) => ({
+            text: m.text,
+            range: {
+              start: { x: m.start + 1, y: bufferLineNumber },
+              end: { x: m.end, y: bufferLineNumber },
+            },
+            activate: () => void termOpenTarget(m.text, cwdRef.current),
+          }))
+        );
+      },
+    });
     term.open(host);
     if (host.clientWidth > 0) fit.fit();
     termRef.current = term;
@@ -104,6 +124,7 @@ export function TerminalView(props: {
       observer.disconnect();
       input.dispose();
       resize.dispose();
+      pathLinks.dispose();
       if (opened !== null) termClose(opened);
       term.dispose();
       termRef.current = null;

@@ -22,7 +22,8 @@ import {
   WorkspaceConfig,
 } from "./api";
 import { DiffFiles, FilterTabs, Icon, type IconName, Logo } from "./ui";
-import { AgentsView, shortPath, useAgents } from "./Agents";
+import { AgentFooter, AgentsView, shortPath, useAgents } from "./Agents";
+import { BotsView, useBots } from "./Bots";
 import { RuntimeView, useRuntime } from "./Runtime";
 import { BuilderView, canTeamReview, startTeamReview, useBuilder } from "./Builder";
 import { agentById } from "./builder_flow";
@@ -37,6 +38,13 @@ import {
   useWorkspaceMode,
 } from "./features";
 import { OnboardingView, type OnboardingResult } from "./Onboarding";
+import {
+  hubForSection,
+  resolveHubTarget,
+  visibleHubs,
+  type HubKey,
+  type SectionKey,
+} from "./nav_hubs";
 import {
   isFeatureAllowedInMode,
   ONBOARDED_STORAGE_KEY,
@@ -53,8 +61,9 @@ import { foldersForTicket, formatTicketContext } from "./ticket_folders";
 import { THEMES, applyTheme, savedTheme } from "./theme";
 // Excalidraw and Mermaid stay out of the main bundle until Design is opened.
 const DesignView = lazy(() => import("./Design").then((m) => ({ default: m.DesignView })));
+// pdf-lib stays out of the main bundle until Tools is opened.
+const ToolsView = lazy(() => import("./Tools").then((m) => ({ default: m.ToolsView })));
 
-type SectionKey = "overview" | "tickets" | "git" | "agents" | "runtime" | "builder" | "design" | "requests" | "memory" | "terminal" | "settings";
 type DataState = "full" | "loading" | "empty" | "error";
 
 function formatCiState(pr: PullRequest): string {
@@ -136,6 +145,7 @@ function prKey(pr: PullRequest): string {
 
 export function App(): React.JSX.Element {
   const [section, setSection] = useState<SectionKey>("overview");
+  const [lastTabByHub, setLastTabByHub] = useState<Partial<Record<HubKey, SectionKey>>>({});
   const [ticketView, setTicketView] = useState<TicketView>("assigned");
   const [prView, setPrView] = useState<PrView>("all");
   const [dataState, setDataState] = useState<DataState>("loading");
@@ -180,10 +190,11 @@ export function App(): React.JSX.Element {
   const [layout, setLayout] = useLayout();
   const { mode, onboarded, setMode, completeOnboarding, markAutoOnboarded } = useWorkspaceMode();
   const isDev = mode === "developer";
+  const bots = useBots(isDev && onboarded);
   const [rerunOnboarding, setRerunOnboarding] = useState(false);
   const [features, setFeature, applyFeatures] = useFeatures();
   const [overviewWidgets, setOverviewWidget, applyOverviewWidgets] = useOverviewWidgets(mode);
-  const agents = useAgents(section === "agents", isDev && onboarded && features.agents);
+  const agents = useAgents(true, isDev && onboarded && features.agents);
   const runtime = useRuntime(
     section === "runtime" || section === "overview",
     isDev && onboarded && features.runtime
@@ -205,15 +216,27 @@ export function App(): React.JSX.Element {
     design: "design",
     requests: "requests",
     memory: "memory",
+    tools: "tools",
   };
   useEffect(() => {
-    if (!isDev && section === "terminal") {
+    const hubKey = hubForSection(section);
+    if (hubKey) {
+      setLastTabByHub((prev) => (prev[hubKey] === section ? prev : { ...prev, [hubKey]: section }));
+    }
+  }, [section]);
+
+  useEffect(() => {
+    if (!isDev && (section === "terminal" || section === "bots")) {
       setSection("overview");
       return;
     }
     const needed = sectionFeature[section];
     if (needed && (!features[needed] || !isFeatureAllowedInMode(needed, mode))) {
-      setSection("overview");
+      const hubKey = hubForSection(section);
+      const sibling = hubKey
+        ? visibleHubs(mode, features).find((h) => h.key === hubKey)?.tabs[0]?.section
+        : undefined;
+      setSection(sibling ?? "overview");
     }
   }, [section, features, isDev, mode]);
   // Files or Changes beside the terminals, for the focused terminal's folder.
@@ -391,15 +414,6 @@ export function App(): React.JSX.Element {
   function handleMenuSelect(nextSection: SectionKey, view?: PrView): void {
     setSection(nextSection);
     if (view) setPrView(view);
-    if (
-      layout.buildCollapsed &&
-      (nextSection === "builder" ||
-        nextSection === "design" ||
-        nextSection === "requests" ||
-        nextSection === "memory")
-    ) {
-      setLayout({ buildCollapsed: false });
-    }
     if (dashboard) setDataState("full");
     setActionStatus("");
     setConfirmMergeKey("");
@@ -645,6 +659,7 @@ export function App(): React.JSX.Element {
       (section === "terminal" ||
         section === "git" ||
         section === "agents" ||
+        section === "bots" ||
         section === "runtime" ||
         section === "requests" ||
         section === "memory")
@@ -688,11 +703,48 @@ export function App(): React.JSX.Element {
     setSection("overview");
   }
 
-  const hasBuildTools =
-    features.prototypes ||
-    features.design ||
-    (isDev && (features.requests || features.memory));
-  const showBuildItems = !layout.buildCollapsed || layout.sidebarCollapsed;
+  const hubs = visibleHubs(mode, features);
+  const activeHubKey = hubForSection(section);
+  const activeHub = hubs.find((h) => h.key === activeHubKey) ?? null;
+
+  function tabCount(key: SectionKey): number | undefined {
+    switch (key) {
+      case "tickets":
+        return tickets.length;
+      case "git":
+        return prs.length;
+      case "agents":
+        return agents.sessions.length;
+      case "bots":
+        return bots.runningCount > 0 ? bots.runningCount : undefined;
+      case "builder":
+        return builder.projects.length;
+      case "runtime":
+        return runtime.activeCount;
+      case "requests":
+        return requests.drafts.length;
+      default:
+        return undefined;
+    }
+  }
+
+  function hubMeta(hub: (typeof hubs)[number]): {
+    count?: number;
+    attention?: boolean;
+    waitingCount?: number;
+  } {
+    if (hub.key === "overview") return {};
+    if (hub.key === "agents") {
+      return {
+        attention: agents.waiting > 0,
+        waitingCount: agents.waiting,
+        count:
+          (features.agents ? agents.sessions.length : 0) + bots.runningCount,
+      };
+    }
+    const total = hub.tabs.reduce((sum, tab) => sum + (tabCount(tab.section) ?? 0), 0);
+    return { count: total > 0 ? total : undefined };
+  }
 
   if (!onboarded && dataState === "loading") {
     return (
@@ -774,130 +826,62 @@ export function App(): React.JSX.Element {
             />
           )}
 
-          <nav className="sidebar-group" aria-label="Work">
-            <NavItem
-              icon="home"
-              label="Overview"
-              current={section === "overview"}
-              collapsed={layout.sidebarCollapsed}
-              onSelect={() => handleMenuSelect("overview")}
-            />
-            {features.tickets && (
-              <NavItem
-                icon="ticket"
-                label="Tickets"
-                count={tickets.length}
-                current={section === "tickets"}
-                collapsed={layout.sidebarCollapsed}
-                onSelect={() => handleMenuSelect("tickets")}
-              />
-            )}
-            {isDev && features.prs && (
-              <NavItem
-                icon="pr"
-                label="Pull requests"
-                count={prs.length}
-                current={section === "git"}
-                collapsed={layout.sidebarCollapsed}
-                onSelect={() => handleMenuSelect("git")}
-              />
-            )}
-            {isDev && features.agents && (
-              <NavItem
-                icon="agents"
-                label="Agents"
-                attention={agents.waiting > 0}
-                waitingCount={agents.waiting}
-                count={agents.sessions.length}
-                current={section === "agents"}
-                collapsed={layout.sidebarCollapsed}
-                onSelect={() => handleMenuSelect("agents")}
-              />
-            )}
-            {isDev && features.runtime && (
-              <NavItem
-                icon="runtime"
-                label="Runtime"
-                count={runtime.activeCount}
-                current={section === "runtime"}
-                collapsed={layout.sidebarCollapsed}
-                onSelect={() => handleMenuSelect("runtime")}
-              />
-            )}
+          <nav className="sidebar-group" aria-label="Workspace">
+            {hubs.map((hub) => {
+              const meta = hubMeta(hub);
+              return (
+                <NavItem
+                  key={hub.key}
+                  icon={hub.icon}
+                  label={hub.label}
+                  count={meta.count}
+                  attention={meta.attention}
+                  waitingCount={meta.waitingCount}
+                  current={activeHubKey === hub.key}
+                  collapsed={layout.sidebarCollapsed}
+                  onSelect={() => handleMenuSelect(resolveHubTarget(hub, lastTabByHub))}
+                />
+              );
+            })}
           </nav>
-
-          {hasBuildTools && (
-            <nav className="sidebar-group" aria-label="Build">
-              {!layout.sidebarCollapsed && (
-                <button
-                  type="button"
-                  className="sidebar-disclosure"
-                  aria-expanded={showBuildItems}
-                  onClick={() => setLayout({ buildCollapsed: !layout.buildCollapsed })}
-                >
-                  <span className="sidebar-title">Build</span>
-                  <Icon name={showBuildItems ? "chevronDown" : "chevronRight"} size={12} />
-                </button>
-              )}
-              {showBuildItems && (
-                <>
-                  {features.prototypes && (
-                    <NavItem
-                      icon="prototypes"
-                      label="Prototypes"
-                      count={builder.projects.length}
-                      current={section === "builder"}
-                      collapsed={layout.sidebarCollapsed}
-                      onSelect={() => handleMenuSelect("builder")}
-                    />
-                  )}
-                  {features.design && (
-                    <NavItem
-                      icon="design"
-                      label="Design"
-                      current={section === "design"}
-                      collapsed={layout.sidebarCollapsed}
-                      onSelect={() => handleMenuSelect("design")}
-                    />
-                  )}
-                  {isDev && features.requests && (
-                    <NavItem
-                      icon="requests"
-                      label="Requests"
-                      count={requests.drafts.length}
-                      current={section === "requests"}
-                      collapsed={layout.sidebarCollapsed}
-                      onSelect={() => handleMenuSelect("requests")}
-                    />
-                  )}
-                  {isDev && features.memory && (
-                    <NavItem
-                      icon="memory"
-                      label="Memory"
-                      current={section === "memory"}
-                      collapsed={layout.sidebarCollapsed}
-                      onSelect={() => handleMenuSelect("memory")}
-                    />
-                  )}
-                </>
-              )}
-            </nav>
-          )}
 
           {isDev && <SidebarSpaces spaces={spaces} inTerminal={section === "terminal"} onOpen={openSpace} />}
-
-          <nav className="sidebar-foot" aria-label="System">
-            <NavItem
-              icon="settings"
-              label="Settings"
-              current={section === "settings"}
-              collapsed={layout.sidebarCollapsed}
-              onSelect={() => handleMenuSelect("settings")}
-            />
-          </nav>
         </aside>
 
         <div className="stage">
+          {/* Hub sub-navigation bar for multi-tab hubs (Work, Agents, Studio, Toolbox). */}
+          {activeHub && activeHub.tabs.length > 1 && (
+            <div className="tabbar hub-tabbar" role="tablist" aria-label={activeHub.label}>
+              {activeHub.tabs.map((tab) => {
+                const current = section === tab.section;
+                const count = tabCount(tab.section);
+                const waiting = tab.section === "agents" ? agents.waiting : 0;
+                return (
+                  <button
+                    key={tab.section}
+                    type="button"
+                    role="tab"
+                    aria-selected={current}
+                    className="hub-tab"
+                    data-current={current || undefined}
+                    onClick={() => handleMenuSelect(tab.section)}
+                  >
+                    <Icon name={tab.icon} size={14} />
+                    <span>{tab.label}</span>
+                    {waiting > 0 && (
+                      <span className="nav-waiting measured" title={`${waiting} waiting for you`}>
+                        ◆ {waiting}
+                      </span>
+                    )}
+                    {count !== undefined && count > 0 && (
+                      <span className="hub-tab-count measured">{count}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {/* Terminal tabs only belong to the terminals; other views get the full height. */}
           {section === "terminal" && (
             <div className="tabbar" role="toolbar" aria-label="Tabs">
@@ -1663,6 +1647,30 @@ export function App(): React.JSX.Element {
             </main>
           )}
 
+          {dataState !== "loading" && section === "bots" && (
+            <main className="main-stage" data-focus={layout.detailFocused || undefined}>
+              <BotsView
+                state={bots}
+                splitter={
+                  <Splitter
+                    label="Resize list"
+                    controls="bots-list"
+                    value={layout.listWidth}
+                    min={260}
+                    max={720}
+                    defaultValue={DEFAULT_LAYOUT.listWidth}
+                    onChange={(listWidth) => setLayout({ listWidth })}
+                  />
+                }
+                focusButton={<FocusButton layout={layout} setLayout={setLayout} />}
+                onOpenInTerminal={(cwd, cmd) => {
+                  spaces.runIn(cwd, cmd);
+                  handleMenuSelect("terminal");
+                }}
+              />
+            </main>
+          )}
+
           {dataState !== "loading" && section === "runtime" && (
             <main className="main-stage" data-focus={layout.detailFocused || undefined}>
               <RuntimeView
@@ -1720,7 +1728,7 @@ export function App(): React.JSX.Element {
                 mergePrs={mergePrs}
                 agents={agents.sessions}
                 runtime={isDev && features.runtime ? runtime : undefined}
-                morningCheck={morningCheck}
+                bots={isDev ? bots : undefined}
                 prototypes={builder.projects}
                 knownFolders={knownFolders}
                 ticketFolders={ticketFolders.map}
@@ -1741,6 +1749,13 @@ export function App(): React.JSX.Element {
                 onOpenAgent={(id) => {
                   agents.setSelectedId(id);
                   handleMenuSelect("agents");
+                }}
+                onOpenBot={(botId) => {
+                  if (botId) {
+                    const found = bots.bots.find((b) => b.id === botId);
+                    if (found) bots.selectBot(found);
+                  }
+                  handleMenuSelect("bots");
                 }}
                 onOpenRuntime={() => handleMenuSelect("runtime")}
                 onOpenRuntimeContainer={(id) => {
@@ -1785,6 +1800,14 @@ export function App(): React.JSX.Element {
 
           {dataState === "full" && section === "memory" && (
             <MemoryView prefill={handoffPrefill} runIn={spaces.runIn} showTerminal={() => setSection("terminal")} />
+          )}
+
+          {dataState !== "loading" && section === "tools" && (
+            <main className="main-stage main-stage--single">
+              <Suspense fallback={null}>
+                <ToolsView />
+              </Suspense>
+            </main>
           )}
 
           {dataState !== "loading" && section === "settings" && (
@@ -2131,6 +2154,13 @@ export function App(): React.JSX.Element {
           )}
         </div>
       </div>
+      <AgentFooter
+        agents={agents}
+        showLimits={isDev && features.agents}
+        settingsActive={section === "settings"}
+        onOpenAgents={() => handleMenuSelect("agents")}
+        onOpenSettings={() => handleMenuSelect("settings")}
+      />
     </div>
     </>
   );
