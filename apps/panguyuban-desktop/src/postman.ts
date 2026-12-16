@@ -19,22 +19,6 @@ import type {
   SavedExample,
 } from "./requests_types.ts";
 
-export interface Row {
-  key: string;
-  value: string;
-  enabled: boolean;
-}
-
-export interface ImportedRequest {
-  name: string;
-  method: string;
-  url: string;
-  params: Row[];
-  headers: Row[];
-  contentType: string;
-  body: string;
-}
-
 interface PmPair {
   key?: string;
   value?: unknown;
@@ -419,38 +403,4 @@ export function parsePostmanEnvironment(text: string): EnvironmentConfig {
     isProtected: isProd,
     variables,
   };
-}
-
-/** Legacy flat parser kept temporarily until Requests.tsx transitions in Task 7. */
-export function parseCollection(text: string): ImportedRequest[] {
-  const col = parsePostmanCollection(text);
-  const out: ImportedRequest[] = [];
-  const flatten = (folders: ImportedFolderPayload[], requests: ImportedRequestPayload[], prefix: string) => {
-    for (const r of requests) {
-      const body = r.item.body;
-      out.push({
-        name: `${prefix}${r.item.name}`,
-        method: r.item.method,
-        url: r.item.url,
-        params: r.item.params.map((p) => ({ key: p.key, value: p.value, enabled: p.enabled })),
-        headers: r.item.headers.map((h) => ({ key: h.key, value: h.value, enabled: h.enabled })),
-        contentType:
-          body.mode === "raw"
-            ? body.language === "json"
-              ? "application/json"
-              : body.language === "xml"
-                ? "application/xml"
-                : "text/plain"
-            : body.mode === "urlencoded"
-              ? "application/x-www-form-urlencoded"
-              : "none",
-        body: body.mode === "raw" ? body.raw : "",
-      });
-    }
-    for (const f of folders) {
-      flatten(f.folders, f.requests, `${prefix}${f.meta.name} / `);
-    }
-  };
-  flatten(col.folders, col.requests, "");
-  return out;
 }

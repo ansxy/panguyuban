@@ -1,214 +1,353 @@
-import React, { useRef, useState } from "react";
-import { HttpResponse, sendHttp } from "./api";
-import { usePersisted } from "./persisted";
-import { ImportedRequest, parseCollection, Row } from "./postman";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { pickLocalPath } from "./api";
+import {
+  buildCurlCommand,
+  extractPathParamNames,
+  prepareOutgoingRequest,
+  previewResolvedUrl,
+  resolveEffectiveAuth,
+} from "./requests_logic";
+import { RequestsEnvsModal } from "./RequestsEnvsModal";
+import { CodeView, RequestsResponse } from "./RequestsResponse";
+import { AuthFields, RequestsQuickJumpModal, RequestsSidebar } from "./RequestsSidebar";
+import type {
+  BodyConfig,
+  FolderNode,
+  FormDataRow,
+  KeyValueRow,
+  RequestFile,
+  SavedExample,
+} from "./requests_types";
+import { type OpenTab, type RequestsState, useRequests } from "./use_requests";
+
+export { useRequests };
+export type Requests = RequestsState;
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
-const CONTENT_TYPES = ["none", "application/json", "application/x-www-form-urlencoded", "text/plain", "application/xml"];
-/** Where drafts were kept before they moved to the app database; read once to migrate. */
-const LEGACY_STORE_KEY = "panguyuban.requests.v2";
+type RequestSubTab = "params" | "auth" | "headers" | "body" | "examples" | "docs";
 
-interface RequestDraft {
-  id: string;
-  /** Set for requests imported from a collection; otherwise the tab shows the URL. */
-  name?: string;
-  method: string;
-  url: string;
-  /** Appended to the URL's query string when sending. */
-  params: Row[];
-  headers: Row[];
-  /** "none" sends no body; otherwise sent as Content-Type unless a header sets one. */
-  contentType: string;
-  body: string;
+function activeRowCount(rows: { enabled: boolean; key: string }[]): number {
+  return rows.filter((r) => r.enabled && r.key.trim() !== "").length;
 }
 
-type Outcome = { pending: true } | { response: HttpResponse } | { error: string };
-
-function blankDraft(): RequestDraft {
-  return { id: crypto.randomUUID(), method: "GET", url: "", params: [], headers: [], contentType: "none", body: "" };
+function tabLabel(tab: OpenTab): string {
+  const n = tab.draft.name?.trim();
+  if (n && n !== "Untitled") return n;
+  return tab.draft.url.trim().replace(/^https?:\/\//, "") || "Untitled";
 }
 
-function parseDrafts(raw: string): RequestDraft[] {
-  try {
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) return parsed as RequestDraft[];
-  } catch {
-    /* unreadable store: start fresh */
-  }
-  return [blankDraft()];
-}
-
-function activeRows(rows: Row[]): Row[] {
-  return rows.filter((r) => r.enabled && r.key.trim() !== "");
-}
-
-function withParams(url: string, params: Row[]): string {
-  const query = activeRows(params)
-    .map((p) => `${encodeURIComponent(p.key.trim())}=${encodeURIComponent(p.value)}`)
-    .join("&");
-  if (!query) return url.trim();
-  return `${url.trim()}${url.includes("?") ? "&" : "?"}${query}`;
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
-/** Pretty-prints JSON bodies; anything else (or a cut-off body) is shown as-is. */
-function displayBody(res: HttpResponse): string {
-  if (res.truncated) return res.body;
-  try {
-    return JSON.stringify(JSON.parse(res.body), null, 2);
-  } catch {
-    return res.body;
-  }
-}
-
-/** Request tabs live here (not in the view) so they survive switching sections. Only drafts are saved; responses stay in memory, one per tab. */
-export function useRequests() {
-  const [drafts, setDrafts, loaded, loadError] = usePersisted<RequestDraft[]>("requests", LEGACY_STORE_KEY, parseDrafts, [blankDraft()]);
-  const [currentId, setCurrentId] = useState<string>(() => drafts[0].id);
-  const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({});
-
-  const current = drafts.find((d) => d.id === currentId) ?? drafts[0];
-
-  function update(change: Partial<RequestDraft>) {
-    setDrafts((all) => all.map((d) => (d.id === current.id ? { ...d, ...change } : d)));
-  }
-
-  function open() {
-    const draft = blankDraft();
-    setDrafts((all) => [...all, draft]);
-    setCurrentId(draft.id);
-  }
-
-  /** Opens each request as a tab, replacing tabs that are still blank. */
-  function importMany(list: ImportedRequest[]) {
-    if (list.length === 0) return;
-    const added = list.map((r) => ({ ...r, id: crypto.randomUUID() }));
-    setDrafts((all) => [...all.filter((d) => d.url.trim() !== ""), ...added]);
-    setCurrentId(added[0].id);
-  }
-
-  function close(id: string) {
-    const rest = drafts.filter((d) => d.id !== id);
-    const next = rest.length > 0 ? rest : [blankDraft()];
-    setDrafts(next);
-    if (id === current.id) setCurrentId(next[Math.max(0, drafts.indexOf(current) - 1)]?.id ?? next[0].id);
-    setOutcomes((all) => {
-      const kept = { ...all };
-      delete kept[id];
-      return kept;
-    });
-  }
-
-  async function send() {
-    const draft = current;
-    if (!draft.url.trim()) return;
-    const headers = activeRows(draft.headers).map((h) => [h.key.trim(), h.value] as [string, string]);
-    const hasBody = draft.contentType !== "none";
-    if (hasBody && !headers.some(([name]) => name.toLowerCase() === "content-type")) {
-      headers.push(["Content-Type", draft.contentType]);
+function collectFolderTargets(
+  workspace: RequestsState["workspace"]
+): { relPath: string; label: string }[] {
+  const out: { relPath: string; label: string }[] = [];
+  const walk = (folders: FolderNode[], prefix: string) => {
+    for (const f of folders) {
+      const label = `${prefix} / ${f.name}`;
+      out.push({ relPath: f.relPath, label });
+      walk(f.folders, label);
     }
-    setOutcomes((all) => ({ ...all, [draft.id]: { pending: true } }));
-    let outcome: Outcome;
-    try {
-      outcome = {
-        response: await sendHttp({
-          method: draft.method,
-          url: withParams(draft.url, draft.params),
-          headers,
-          body: hasBody ? draft.body : "",
-        }),
-      };
-    } catch (err) {
-      outcome = { error: String(err) };
-    }
-    setOutcomes((all) => ({ ...all, [draft.id]: outcome }));
+  };
+  for (const col of workspace.collections) {
+    out.push({ relPath: col.relPath, label: col.name });
+    walk(col.folders, col.name);
   }
-
-  return { loaded, loadError, drafts, current, outcome: outcomes[current.id], select: setCurrentId, update, open, importMany, close, send };
+  return out;
 }
-
-export type Requests = ReturnType<typeof useRequests>;
-
-function tabName(draft: RequestDraft): string {
-  return draft.name || draft.url.trim().replace(/^https?:\/\//, "") || "Untitled";
-}
-
-type RequestTab = "params" | "body" | "headers";
 
 export function RequestsView({ requests }: { requests: Requests }) {
-  const { current, outcome } = requests;
-  const pending = outcome !== undefined && "pending" in outcome;
-  const [tab, setTab] = useState<RequestTab>("params");
-  const [importError, setImportError] = useState<string | null>(null);
-  const fileInput = useRef<HTMLInputElement>(null);
-  const counts: Record<RequestTab, number> = {
-    params: activeRows(current.params).length,
-    body: current.contentType === "none" ? 0 : 1,
-    headers: activeRows(current.headers).length,
-  };
+  const { currentTab, currentOutcome, currentContext, activeEnv, envsDoc, workspace, meta } = requests;
+  const draft = currentTab?.draft;
+  const pending = currentOutcome !== undefined && "pending" in currentOutcome;
 
-  if (!requests.loaded)
+  const [subTab, setSubTab] = useState<RequestSubTab>("params");
+  const [revealPreviewSecrets, setRevealPreviewSecrets] = useState(false);
+  const [showEnvsModal, setShowEnvsModal] = useState(false);
+  const [showQuickJump, setShowQuickJump] = useState(false);
+  const [showImportMenu, setShowImportMenu] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [copiedCurl, setCopiedCurl] = useState(false);
+
+  // Scratch "Save to collection..." modal
+  const [saveToModal, setSaveToModal] = useState(false);
+  const [saveToName, setSaveToName] = useState("");
+  const [saveToDir, setSaveToDir] = useState("");
+
+  // Selected example in Examples sub-tab + diff trigger to response pane
+  const [selectedExampleId, setSelectedExampleId] = useState<string | null>(null);
+  const [compareExampleId, setCompareExampleId] = useState<string | null>(null);
+
+  const colFileInput = useRef<HTMLInputElement>(null);
+  const envFileInput = useRef<HTMLInputElement>(null);
+  const sidebarFilterRef = useRef<HTMLInputElement>(null);
+
+  const folderTargets = useMemo(() => collectFolderTargets(workspace), [workspace]);
+
+  // Global keyboard shortcuts scoped to RequestsView
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setShowQuickJump((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        if (!currentTab) return;
+        if (currentTab.kind === "saved") {
+          requests.saveCurrentTab();
+        } else {
+          setSaveToName(currentTab.draft.name === "Untitled" ? "" : currentTab.draft.name);
+          setSaveToDir(folderTargets[0]?.relPath ?? "");
+          setSaveToModal(true);
+        }
+      } else if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const tag = (document.activeElement as HTMLElement | null)?.tagName;
+        if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+          e.preventDefault();
+          if (meta.sidebarCollapsed) requests.toggleSidebar();
+          window.setTimeout(() => sidebarFilterRef.current?.focus(), 0);
+        }
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [currentTab, folderTargets, meta.sidebarCollapsed, requests]);
+
+  const effectiveAuth = useMemo(() => {
+    if (!draft) return { auth: { type: "none" as const }, inheritedFrom: null };
+    return resolveEffectiveAuth(draft.auth, currentContext.ancestors);
+  }, [draft, currentContext.ancestors]);
+
+  const urlPreview = useMemo(() => {
+    if (!draft) return { url: "", unresolved: [], hasTemplates: false };
+    return previewResolvedUrl(
+      draft,
+      activeEnv,
+      currentContext.collection?.variables ?? [],
+      envsDoc.globals,
+      !revealPreviewSecrets
+    );
+  }, [draft, activeEnv, currentContext.collection, envsDoc.globals, revealPreviewSecrets]);
+
+  const detectedPathNames = useMemo(() => (draft ? extractPathParamNames(draft.url) : []), [draft]);
+
+  // Sync detected :pathParam keys with existing pathParams rows for editing
+  const mergedPathParams = useMemo<KeyValueRow[]>(() => {
+    if (!draft) return [];
+    const existing = draft.pathParams ?? [];
+    const byKey = new Map(existing.map((r) => [r.key, r]));
+    const result: KeyValueRow[] = [...existing];
+    for (const name of detectedPathNames) {
+      if (!byKey.has(name)) result.push({ key: name, value: "", enabled: true });
+    }
+    return result;
+  }, [draft, detectedPathNames]);
+
+  if (!requests.loaded || !draft) {
     return (
       <p className="req-empty" role={requests.loadError ? "alert" : undefined}>
         {requests.loadError ? `Could not read saved requests: ${requests.loadError}` : "Loading requests…"}
       </p>
     );
+  }
+
+  const subCounts: Record<RequestSubTab, number> = {
+    params: activeRowCount(draft.params) + activeRowCount(draft.pathParams ?? []),
+    auth: effectiveAuth.auth.type === "none" ? 0 : 1,
+    headers: activeRowCount(draft.headers),
+    body: draft.body.mode === "none" ? 0 : 1,
+    examples: draft.examples.length,
+    docs: draft.description?.trim() || draft.scripts ? 1 : 0,
+  };
+
+  function handleCopyCurl() {
+    if (!draft) return;
+    const prepared = prepareOutgoingRequest(
+      draft,
+      activeEnv,
+      currentContext.collection?.variables ?? [],
+      envsDoc.globals,
+      currentContext.ancestors
+    );
+    const cmd = buildCurlCommand(prepared);
+    navigator.clipboard?.writeText(cmd).catch(() => {});
+    setCopiedCurl(true);
+    window.setTimeout(() => setCopiedCurl(false), 1500);
+  }
+
+  function handleSaveClick() {
+    if (currentTab.kind === "saved") {
+      requests.saveCurrentTab();
+    } else {
+      setSaveToName(draft.name === "Untitled" ? "" : draft.name);
+      setSaveToDir(folderTargets[0]?.relPath ?? "");
+      setSaveToModal(true);
+    }
+  }
+
+  function formatRawJson() {
+    if (draft.body.mode !== "raw") return;
+    try {
+      const formatted = JSON.stringify(JSON.parse(draft.body.raw), null, 2);
+      requests.updateCurrentDraft({ body: { ...draft.body, raw: formatted } });
+    } catch {
+      /* invalid JSON: leave untouched */
+    }
+  }
+
+  const selectedExample: SavedExample | null =
+    draft.examples.find((e) => e.id === selectedExampleId) ?? draft.examples[0] ?? null;
 
   return (
     <>
-      <div className="tabbar" role="toolbar" aria-label="Request tabs">
-        {requests.drafts.map((draft) => {
-          const isCurrent = draft.id === current.id;
-          return (
-            <div key={draft.id} className="tab" data-current={isCurrent || undefined}>
-              <button
-                type="button"
-                className="tab-main req-tab"
-                aria-pressed={isCurrent}
-                title={draft.url}
-                onClick={() => requests.select(draft.id)}
-              >
-                <span className="req-method-label" data-method={draft.method}>
-                  {draft.method}
-                </span>
-                {tabName(draft)}
-              </button>
-              <button
-                type="button"
-                className="tab-close"
-                aria-label={`Close ${draft.method} ${tabName(draft)}`}
-                onClick={() => requests.close(draft.id)}
-              >
-                ×
-              </button>
-            </div>
-          );
-        })}
-        <button type="button" className="tab-add" aria-label="New request tab" title="New request" onClick={requests.open}>
-          +
+      <div className="tabbar req-topbar" role="toolbar" aria-label="Request tabs">
+        <button
+          type="button"
+          className="tab-add"
+          title={meta.sidebarCollapsed ? "Show collections sidebar" : "Hide collections sidebar"}
+          aria-label="Toggle collections sidebar"
+          onClick={requests.toggleSidebar}
+        >
+          {meta.sidebarCollapsed ? "▸" : "◂"}
         </button>
+
+        <div className="req-tabs-scroll">
+          {requests.tabs.map((tab) => {
+            const isCurrent = tab.id === currentTab.id;
+            return (
+              <div key={tab.id} className="tab" data-current={isCurrent || undefined}>
+                <button
+                  type="button"
+                  className="tab-main req-tab"
+                  aria-pressed={isCurrent}
+                  title={tab.relPath || tab.draft.url}
+                  onClick={() => requests.selectTab(tab.id)}
+                >
+                  <span className="req-method-label" data-method={tab.draft.method}>
+                    {tab.draft.method}
+                  </span>
+                  <span className="req-tab-text">{tabLabel(tab)}</span>
+                  {tab.dirty && (
+                    <span className="req-dirty-dot" title="Unsaved changes (⌘S)">
+                      •
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="tab-close"
+                  aria-label={`Close ${tabLabel(tab)}`}
+                  onClick={() => requests.closeTab(tab.id)}
+                >
+                  ×
+                </button>
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            className="tab-add"
+            aria-label="New scratch request tab"
+            title="New request tab"
+            onClick={requests.openScratchTab}
+          >
+            +
+          </button>
+        </div>
+
         <span className="tabbar-spacer" />
+
         {importError && (
-          <span className="req-error" role="alert">
+          <span className="req-error req-topbar-err" role="alert">
             {importError}
           </span>
         )}
+        {requests.notice && <span className="req-notice">{requests.notice}</span>}
+
         <button
           type="button"
           className="tab-add tab-toggle"
-          title="Import a Postman collection (.postman_collection.json)"
-          onClick={() => fileInput.current?.click()}
+          title="Quick jump (⌘K)"
+          onClick={() => setShowQuickJump(true)}
         >
-          <span aria-hidden="true">⇣</span>
-          Import
+          ⌘K
         </button>
+
+        <button
+          type="button"
+          className="tab-add tab-toggle"
+          title={meta.splitLayout === "vertical" ? "Switch to side-by-side layout" : "Switch to top/bottom layout"}
+          onClick={requests.toggleSplitLayout}
+        >
+          {meta.splitLayout === "vertical" ? "◫" : "⊟"}
+        </button>
+
+        <div
+          className="req-env-switcher"
+          data-color={activeEnv?.color ?? "none"}
+          data-protected={activeEnv?.isProtected || undefined}
+        >
+          <span className="req-env-dot" data-color={activeEnv?.color ?? "none"} />
+          {activeEnv?.isProtected && (
+            <span className="req-shield" title="Protected environment">
+              ⚑
+            </span>
+          )}
+          <select
+            aria-label="Active environment"
+            value={envsDoc.activeId ?? ""}
+            onChange={(e) => requests.setActiveEnv(e.target.value || null)}
+          >
+            <option value="">No Environment</option>
+            {envsDoc.environments.map((env) => (
+              <option key={env.id} value={env.id}>
+                {env.isProtected ? `⚑ ${env.name}` : env.name}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="req-env-manage-btn"
+            title="Manage environments & globals"
+            onClick={() => setShowEnvsModal(true)}
+          >
+            ⚙
+          </button>
+        </div>
+
+        <div className="req-import-wrap">
+          <button
+            type="button"
+            className="tab-add tab-toggle"
+            onClick={() => setShowImportMenu((v) => !v)}
+          >
+            <span aria-hidden="true">⇣</span>
+            Import
+          </button>
+          {showImportMenu && (
+            <div className="req-dropdown" onMouseLeave={() => setShowImportMenu(false)}>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowImportMenu(false);
+                  colFileInput.current?.click();
+                }}
+              >
+                Postman Collection (.json)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowImportMenu(false);
+                  envFileInput.current?.click();
+                }}
+              >
+                Postman Environment (.json)
+              </button>
+            </div>
+          )}
+        </div>
+
         <input
-          ref={fileInput}
+          ref={colFileInput}
           type="file"
           accept=".json,application/json"
           hidden
@@ -217,9 +356,24 @@ export function RequestsView({ requests }: { requests: Requests }) {
             e.target.value = "";
             if (!file) return;
             try {
-              const found = parseCollection(await file.text());
-              if (found.length === 0) throw new Error("No requests in this collection");
-              requests.importMany(found);
+              await requests.importPostmanCollectionText(await file.text());
+              setImportError(null);
+            } catch (err) {
+              setImportError(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
+            }
+          }}
+        />
+        <input
+          ref={envFileInput}
+          type="file"
+          accept=".json,application/json"
+          hidden
+          onChange={async (e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (!file) return;
+            try {
+              await requests.importPostmanEnvironmentText(await file.text());
               setImportError(null);
             } catch (err) {
               setImportError(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
@@ -228,125 +382,474 @@ export function RequestsView({ requests }: { requests: Requests }) {
         />
       </div>
 
-      <main className="main-stage main-stage--single">
-        <section className="req-stage" aria-label="HTTP request">
-          <form
-            className="req-request"
-            onSubmit={(e) => {
-              e.preventDefault();
-              requests.send();
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && e.metaKey) {
-                e.preventDefault();
-                requests.send();
-              }
-            }}
-          >
-            <div className="req-line">
-              <div className="req-target">
-                <select
-                  aria-label="Method"
-                  data-method={current.method}
-                  value={current.method}
-                  onChange={(e) => requests.update({ method: e.target.value })}
-                >
-                  {METHODS.map((m) => (
-                    <option key={m}>{m}</option>
-                  ))}
-                </select>
-                <input
-                  aria-label="URL"
-                  placeholder="Enter a URL"
-                  spellCheck={false}
-                  value={current.url}
-                  onChange={(e) => requests.update({ url: e.target.value })}
-                />
-              </div>
-              <button type="submit" className="btn btn--primary req-send" disabled={pending || !current.url.trim()}>
-                {pending ? "Sending…" : "Send"}
-              </button>
-            </div>
+      <main className="main-stage main-stage--single req-workbench">
+        {!meta.sidebarCollapsed && (
+          <RequestsSidebar requests={requests} filterInputRef={sidebarFilterRef} />
+        )}
 
-            <div className="req-subtabs" role="tablist" aria-label="Request parts">
-              {(["params", "body", "headers"] as const).map((key) => (
+        <section className="req-stage" data-split={meta.splitLayout} aria-label="HTTP request">
+          {activeEnv?.isProtected && (
+            <div className="req-protected-banner">
+              <strong>⚑ Protected environment: {activeEnv.name}</strong>
+              <span>POST / PUT / PATCH / DELETE requests require confirmation before sending.</span>
+            </div>
+          )}
+
+          {currentTab.externalDrift && (
+            <div className="req-drift-banner">
+              <span>This request changed on disk (e.g. from git pull).</span>
+              <div>
                 <button
-                  key={key}
                   type="button"
-                  role="tab"
-                  className="req-subtab"
-                  aria-selected={tab === key}
-                  onClick={() => setTab(key)}
+                  className="refresh-btn"
+                  onClick={() => requests.reloadTabFromDisk(currentTab.id)}
                 >
-                  {{ params: "Parameters", body: "Body", headers: "Headers" }[key]}
-                  {counts[key] > 0 && <span className="req-subtab-count">{counts[key]}</span>}
+                  Reload from disk
                 </button>
-              ))}
+                <button
+                  type="button"
+                  className="refresh-btn"
+                  onClick={() => requests.saveCurrentTab(true)}
+                >
+                  Overwrite disk
+                </button>
+              </div>
             </div>
+          )}
 
-            <div className="req-panel" role="tabpanel">
-              {tab === "params" && (
-                <KeyValueEditor
-                  title="Query Parameters"
-                  noun="Parameter"
-                  rows={current.params}
-                  onChange={(params) => requests.update({ params })}
-                />
-              )}
-              {tab === "headers" && (
-                <KeyValueEditor
-                  title="Header List"
-                  noun="Header"
-                  rows={current.headers}
-                  onChange={(headers) => requests.update({ headers })}
-                />
-              )}
-              {tab === "body" && (
-                <>
-                  <div className="req-section-head">
-                    <label>
-                      Content Type{" "}
-                      <select
-                        className="req-inline-select"
-                        value={current.contentType}
-                        onChange={(e) => requests.update({ contentType: e.target.value })}
-                      >
-                        {CONTENT_TYPES.map((t) => (
-                          <option key={t}>{t}</option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                  {current.contentType === "none" ? (
-                    <p className="req-note">This request does not have a body</p>
-                  ) : (
-                    <textarea
-                      className="req-body"
-                      aria-label="Raw request body"
-                      spellCheck={false}
-                      placeholder="Raw request body (⌘↵ to send)"
-                      value={current.body}
-                      onChange={(e) => requests.update({ body: e.target.value })}
-                    />
+          <div className="req-panes" data-split={meta.splitLayout}>
+            <form
+              className="req-request"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (pending) requests.cancelCurrent();
+                else requests.sendCurrent();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  if (!pending) requests.sendCurrent();
+                }
+              }}
+            >
+              <div className="req-line">
+                <div className="req-target">
+                  <select
+                    aria-label="Method"
+                    data-method={draft.method}
+                    value={draft.method}
+                    onChange={(e) => requests.updateCurrentDraft({ method: e.target.value })}
+                  >
+                    {METHODS.map((m) => (
+                      <option key={m}>{m}</option>
+                    ))}
+                  </select>
+                  <input
+                    aria-label="URL"
+                    placeholder="https://{{baseUrl}}/v1/endpoint"
+                    spellCheck={false}
+                    value={draft.url}
+                    onChange={(e) => requests.updateCurrentDraft({ url: e.target.value })}
+                  />
+                </div>
+                {pending ? (
+                  <button type="button" className="btn btn--danger req-send" onClick={requests.cancelCurrent}>
+                    Cancel
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    className="btn btn--primary req-send"
+                    disabled={!draft.url.trim()}
+                  >
+                    Send
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="refresh-btn req-bar-btn"
+                  title={currentTab.kind === "saved" ? "Save changes (⌘S)" : "Save to a collection (⌘S)"}
+                  onClick={handleSaveClick}
+                >
+                  {currentTab.kind === "saved" ? (currentTab.dirty ? "Save •" : "Saved") : "Save to…"}
+                </button>
+                <button
+                  type="button"
+                  className="refresh-btn req-bar-btn"
+                  title="Copy resolved request as curl command"
+                  disabled={!draft.url.trim()}
+                  onClick={handleCopyCurl}
+                >
+                  {copiedCurl ? "Copied cURL" : "cURL"}
+                </button>
+              </div>
+
+              {urlPreview.hasTemplates && (
+                <div className="req-url-preview">
+                  <span className="req-url-preview-label">Resolved:</span>
+                  <code className="req-url-preview-val">{urlPreview.url}</code>
+                  {urlPreview.unresolved.length > 0 && (
+                    <span className="req-warn-badge">
+                      Unresolved: {urlPreview.unresolved.join(", ")}
+                    </span>
                   )}
-                </>
+                  <button
+                    type="button"
+                    className="req-icon-btn"
+                    title={revealPreviewSecrets ? "Mask secrets in preview" : "Reveal secrets in preview"}
+                    onClick={() => setRevealPreviewSecrets((v) => !v)}
+                  >
+                    {revealPreviewSecrets ? "◉" : "◎"}
+                  </button>
+                </div>
               )}
-            </div>
-          </form>
 
-          <ResponseView outcome={outcome} />
+              <div className="req-subtabs" role="tablist" aria-label="Request parts">
+                {(["params", "auth", "headers", "body", "examples", "docs"] as const).map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    className="req-subtab"
+                    aria-selected={subTab === key}
+                    onClick={() => setSubTab(key)}
+                  >
+                    {
+                      {
+                        params: "Params",
+                        auth: "Auth",
+                        headers: "Headers",
+                        body: "Body",
+                        examples: "Examples",
+                        docs: "Docs",
+                      }[key]
+                    }
+                    {subCounts[key] > 0 && <span className="req-subtab-count">{subCounts[key]}</span>}
+                  </button>
+                ))}
+              </div>
+
+              <div className="req-panel" role="tabpanel">
+                {subTab === "params" && (
+                  <>
+                    {(detectedPathNames.length > 0 || (draft.pathParams?.length ?? 0) > 0) && (
+                      <KeyValueEditor
+                        title="Path Variables (:param)"
+                        noun="Variable"
+                        rows={mergedPathParams}
+                        onChange={(pathParams) => requests.updateCurrentDraft({ pathParams })}
+                      />
+                    )}
+                    <KeyValueEditor
+                      title="Query Parameters"
+                      noun="Parameter"
+                      rows={draft.params}
+                      onChange={(params) => requests.updateCurrentDraft({ params })}
+                    />
+                  </>
+                )}
+
+                {subTab === "auth" && (
+                  <div className="req-auth-panel">
+                    {draft.auth.type === "inherit" && (
+                      <p className="req-note">
+                        {effectiveAuth.inheritedFrom
+                          ? `Inheriting ${effectiveAuth.auth.type.toUpperCase()} auth from “${effectiveAuth.inheritedFrom}”.`
+                          : "No parent folder or collection defines auth (sending without auth)."}
+                      </p>
+                    )}
+                    <AuthFields
+                      auth={draft.auth}
+                      allowInherit={true}
+                      onChange={(auth) => requests.updateCurrentDraft({ auth })}
+                    />
+                  </div>
+                )}
+
+                {subTab === "headers" && (
+                  <KeyValueEditor
+                    title="Headers"
+                    noun="Header"
+                    rows={draft.headers}
+                    onChange={(headers) => requests.updateCurrentDraft({ headers })}
+                  />
+                )}
+
+                {subTab === "body" && (
+                  <BodyEditor
+                    body={draft.body}
+                    onChange={(body) => requests.updateCurrentDraft({ body })}
+                    onFormatJson={formatRawJson}
+                  />
+                )}
+
+                {subTab === "examples" && (
+                  <ExamplesPanel
+                    examples={draft.examples}
+                    selected={selectedExample}
+                    onSelect={setSelectedExampleId}
+                    onCompare={(id) => setCompareExampleId(id)}
+                    onDelete={(id) => requests.deleteExampleOnCurrent(id)}
+                  />
+                )}
+
+                {subTab === "docs" && (
+                  <div className="req-docs-panel">
+                    <div className="req-field">
+                      <label>Request Name</label>
+                      <input
+                        className="req-cell"
+                        value={draft.name}
+                        onChange={(e) => requests.updateCurrentDraft({ name: e.target.value })}
+                      />
+                    </div>
+                    <div className="req-field">
+                      <label>Description</label>
+                      <textarea
+                        className="req-body req-body--sm"
+                        placeholder="Notes about this endpoint…"
+                        value={draft.description ?? ""}
+                        onChange={(e) => requests.updateCurrentDraft({ description: e.target.value })}
+                      />
+                    </div>
+                    {draft.scripts && (
+                      <div className="req-field">
+                        <label>Preserved Postman Scripts (read-only, kept intact on disk)</label>
+                        {draft.scripts.prerequest && (
+                          <pre className="req-script-box">
+                            {"// Pre-request\n" + draft.scripts.prerequest.join("\n")}
+                          </pre>
+                        )}
+                        {draft.scripts.test && (
+                          <pre className="req-script-box">
+                            {"// Post-response / Tests\n" + draft.scripts.test.join("\n")}
+                          </pre>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </form>
+
+            <RequestsResponse
+              draft={draft}
+              outcome={currentOutcome}
+              previousResponse={requests.previousResponse}
+              activeEnv={activeEnv}
+              compareExampleId={compareExampleId}
+              onClearCompareExample={() => setCompareExampleId(null)}
+              onCancel={requests.cancelCurrent}
+              onSaveExample={requests.saveExampleOnCurrent}
+              onExtractToEnv={requests.upsertEnvVariable}
+            />
+          </div>
         </section>
       </main>
+
+      {showEnvsModal && (
+        <RequestsEnvsModal
+          doc={envsDoc}
+          providerName={requests.envProviderName}
+          onSave={requests.saveEnvsDoc}
+          onImportPostmanEnv={requests.importPostmanEnvironmentText}
+          onClose={() => setShowEnvsModal(false)}
+        />
+      )}
+
+      {showQuickJump && (
+        <RequestsQuickJumpModal
+          workspace={workspace}
+          onSelectRequest={(relPath) => requests.openSavedRequest(relPath)}
+          onClose={() => setShowQuickJump(false)}
+        />
+      )}
+
+      {saveToModal && (
+        <div className="req-modal-backdrop" onClick={() => setSaveToModal(false)}>
+          <form
+            className="req-modal req-modal--sm"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!saveToDir) return;
+              await requests.promoteScratchToCollection(saveToDir, saveToName || "Untitled Request");
+              setSaveToModal(false);
+            }}
+          >
+            <h3>Save Request to Collection</h3>
+            {folderTargets.length === 0 ? (
+              <p className="req-note">Create or import a collection in the sidebar first.</p>
+            ) : (
+              <>
+                <div className="req-field">
+                  <label>Request name</label>
+                  <input
+                    autoFocus
+                    className="req-cell"
+                    value={saveToName}
+                    placeholder="e.g. Get User Profile"
+                    onChange={(e) => setSaveToName(e.target.value)}
+                  />
+                </div>
+                <div className="req-field">
+                  <label>Destination folder</label>
+                  <select
+                    className="req-cell"
+                    value={saveToDir}
+                    onChange={(e) => setSaveToDir(e.target.value)}
+                  >
+                    {folderTargets.map((t) => (
+                      <option key={t.relPath} value={t.relPath}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
+            <div className="req-modal-foot">
+              <button type="button" className="refresh-btn" onClick={() => setSaveToModal(false)}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="btn btn--primary"
+                disabled={folderTargets.length === 0 || !saveToDir}
+              >
+                Save
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {requests.pendingConfirm && (
+        <div className="req-modal-backdrop" onClick={() => requests.resolveConfirm(false)}>
+          <div className="req-modal req-modal--sm" onClick={(e) => e.stopPropagation()}>
+            <h3>Confirm Request on Protected Environment</h3>
+            <p className="req-warn-banner">
+              Environment: <strong>{requests.pendingConfirm.envName}</strong>
+            </p>
+            <p className="req-note">
+              You are about to send <strong>{requests.pendingConfirm.method}</strong> to:
+            </p>
+            <code className="req-confirm-url">{requests.pendingConfirm.url}</code>
+            <div className="req-modal-foot">
+              <button type="button" className="refresh-btn" onClick={() => requests.resolveConfirm(false)}>
+                Cancel
+              </button>
+              <button type="button" className="btn btn--danger" onClick={() => requests.resolveConfirm(true)}>
+                Send {requests.pendingConfirm.method}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {requests.pendingConflict && (
+        <div className="req-modal-backdrop" onClick={() => requests.resolveConflict("cancel")}>
+          <div className="req-modal req-modal--sm" onClick={(e) => e.stopPropagation()}>
+            <h3>File Changed on Disk</h3>
+            <p className="req-note">{requests.pendingConflict.message}</p>
+            <div className="req-modal-foot">
+              <button type="button" className="refresh-btn" onClick={() => requests.resolveConflict("cancel")}>
+                Cancel
+              </button>
+              <button type="button" className="refresh-btn" onClick={() => requests.resolveConflict("reload")}>
+                Reload from disk
+              </button>
+              <button type="button" className="btn btn--danger" onClick={() => requests.resolveConflict("overwrite")}>
+                Overwrite disk
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {requests.pendingImportCollision && (
+        <div className="req-modal-backdrop" onClick={() => requests.resolveImportCollision("cancel")}>
+          <div className="req-modal req-modal--sm" onClick={(e) => e.stopPropagation()}>
+            <h3>Collection “{requests.pendingImportCollision.collectionName}” Already Exists</h3>
+            <p className="req-note">
+              Folder <code>{requests.pendingImportCollision.slug}</code> already exists in your workspace.
+            </p>
+            <div className="req-modal-foot">
+              <button
+                type="button"
+                className="refresh-btn"
+                onClick={() => requests.resolveImportCollision("cancel")}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn--danger"
+                onClick={() => requests.resolveImportCollision("replace")}
+              >
+                Replace existing
+              </button>
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={() => requests.resolveImportCollision("copy")}
+              >
+                Import as copy
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {requests.pendingCloseDirty && (
+        <div className="req-modal-backdrop" onClick={() => requests.setPendingCloseDirty(null)}>
+          <div className="req-modal req-modal--sm" onClick={(e) => e.stopPropagation()}>
+            <h3>Unsaved Changes in “{requests.pendingCloseDirty.name}”</h3>
+            <p className="req-note">Save your edits to disk before closing this tab?</p>
+            <div className="req-modal-foot">
+              <button type="button" className="refresh-btn" onClick={() => requests.setPendingCloseDirty(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="refresh-btn"
+                onClick={() => requests.forceCloseTab(requests.pendingCloseDirty!.tabId)}
+              >
+                Discard
+              </button>
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={async () => {
+                  const id = requests.pendingCloseDirty!.tabId;
+                  const saved = await requests.saveCurrentTab();
+                  if (saved) requests.forceCloseTab(id);
+                }}
+              >
+                Save & Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }
 
-/** Rows plus one trailing blank row; typing into the blank row adds it. */
-function KeyValueEditor(props: { title: string; noun: string; rows: Row[]; onChange: (rows: Row[]) => void }) {
+function KeyValueEditor(props: {
+  title: string;
+  noun: string;
+  rows: KeyValueRow[];
+  onChange: (rows: KeyValueRow[]) => void;
+}) {
   const { rows, onChange } = props;
   const shown = [...rows, { key: "", value: "", enabled: true }];
-  const set = (i: number, change: Partial<Row>) =>
-    onChange(i === rows.length ? [...rows, { ...shown[i], ...change }] : rows.map((r, j) => (j === i ? { ...r, ...change } : r)));
+  const set = (i: number, change: Partial<KeyValueRow>) =>
+    onChange(
+      i === rows.length
+        ? [...rows, { ...shown[i], ...change }]
+        : rows.map((r, j) => (j === i ? { ...r, ...change } : r))
+    );
 
   return (
     <>
@@ -402,96 +905,276 @@ function KeyValueEditor(props: { title: string; noun: string; rows: Row[]; onCha
   );
 }
 
-function ResponseView({ outcome }: { outcome: Outcome | undefined }) {
-  const [tab, setTab] = useState<"body" | "headers">("body");
+function BodyEditor(props: {
+  body: BodyConfig;
+  onChange: (body: BodyConfig) => void;
+  onFormatJson: () => void;
+}) {
+  const { body, onChange, onFormatJson } = props;
 
-  if (!outcome || "pending" in outcome) {
-    return (
-      <div className="req-response req-empty" aria-live="polite">
-        {outcome ? (
-          <p>Sending request…</p>
-        ) : (
-          <dl className="req-shortcuts">
-            <dt>Send request</dt>
-            <dd>
-              <kbd>⌘</kbd>
-              <kbd>↵</kbd>
-            </dd>
-            <dt>New terminal tab</dt>
-            <dd>
-              <kbd>⌘</kbd>
-              <kbd>T</kbd>
-            </dd>
-          </dl>
-        )}
-      </div>
-    );
-  }
-  if ("error" in outcome) {
-    return (
-      <div className="req-response req-empty" aria-live="polite">
-        <strong>Could not send request</strong>
-        <p className="req-error">{outcome.error}</p>
-      </div>
-    );
+  function switchMode(mode: BodyConfig["mode"]) {
+    if (mode === body.mode) return;
+    if (mode === "none") onChange({ mode: "none" });
+    else if (mode === "raw") onChange({ mode: "raw", language: "json", raw: "" });
+    else if (mode === "urlencoded") onChange({ mode: "urlencoded", rows: [] });
+    else if (mode === "formdata") onChange({ mode: "formdata", rows: [] });
+    else if (mode === "graphql") onChange({ mode: "graphql", query: "", variables: "" });
   }
 
-  const res = outcome.response;
-  const tone = res.status < 300 ? "ok" : res.status < 400 ? "redirect" : "bad";
   return (
-    <div className="req-response" aria-live="polite">
-      <div className="req-status">
-        <span>
-          Status: <strong data-tone={tone}>{res.status} • {res.status_text || "—"}</strong>
-        </span>
-        <span>
-          Time: <strong data-tone={tone}>{res.elapsed_ms} ms</strong>
-        </span>
-        <span>
-          Size: <strong data-tone={tone}>{formatSize(res.size)}</strong>
-        </span>
-        {res.truncated && <span>Body cut off at 2 MB</span>}
-      </div>
-      <div className="req-subtabs" role="tablist" aria-label="Response parts">
-        <button type="button" role="tab" className="req-subtab" aria-selected={tab === "body"} onClick={() => setTab("body")}>
-          Response Body
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className="req-subtab"
-          aria-selected={tab === "headers"}
-          onClick={() => setTab("headers")}
-        >
-          Headers<span className="req-subtab-count">{res.headers.length}</span>
-        </button>
-      </div>
-      {tab === "body" ? (
-        <CodeView text={displayBody(res)} />
-      ) : (
-        <div className="req-panel" role="tabpanel">
-          {res.headers.map(([name, value], i) => (
-            <div className="req-kv req-kv--read" key={i}>
-              <span className="req-cell">{name}</span>
-              <span className="req-cell">{value}</span>
-            </div>
+    <>
+      <div className="req-section-head">
+        <div className="req-body-modes">
+          {(["none", "raw", "urlencoded", "formdata", "graphql"] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              className="req-mode-pill"
+              data-active={body.mode === m || undefined}
+              onClick={() => switchMode(m)}
+            >
+              {
+                {
+                  none: "None",
+                  raw: "Raw",
+                  urlencoded: "x-www-form-urlencoded",
+                  formdata: "form-data",
+                  graphql: "GraphQL",
+                }[m]
+              }
+            </button>
           ))}
         </div>
+        {body.mode === "raw" && (
+          <div className="req-body-raw-tools">
+            <select
+              className="req-inline-select"
+              value={body.language}
+              onChange={(e) =>
+                onChange({
+                  ...body,
+                  language: e.target.value as "json" | "xml" | "text",
+                })
+              }
+            >
+              <option value="json">JSON</option>
+              <option value="xml">XML</option>
+              <option value="text">Text</option>
+            </select>
+            {body.language === "json" && (
+              <button type="button" className="refresh-btn" onClick={onFormatJson}>
+                Format JSON
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {body.mode === "none" && <p className="req-note">This request does not have a body.</p>}
+
+      {body.mode === "raw" && (
+        <textarea
+          className="req-body"
+          aria-label="Raw request body"
+          spellCheck={false}
+          placeholder="Raw request body (⌘↵ to send)"
+          value={body.raw}
+          onChange={(e) => onChange({ ...body, raw: e.target.value })}
+        />
       )}
-    </div>
+
+      {body.mode === "urlencoded" && (
+        <KeyValueEditor
+          title="Form URL-Encoded Fields"
+          noun="Field"
+          rows={body.rows}
+          onChange={(rows) => onChange({ mode: "urlencoded", rows })}
+        />
+      )}
+
+      {body.mode === "formdata" && (
+        <FormDataEditor
+          rows={body.rows}
+          onChange={(rows) => onChange({ mode: "formdata", rows })}
+        />
+      )}
+
+      {body.mode === "graphql" && (
+        <div className="req-gql-grid">
+          <div className="req-field">
+            <label>Query</label>
+            <textarea
+              className="req-body"
+              spellCheck={false}
+              placeholder="query { ... }"
+              value={body.query}
+              onChange={(e) => onChange({ ...body, query: e.target.value })}
+            />
+          </div>
+          <div className="req-field">
+            <label>Variables (JSON)</label>
+            <textarea
+              className="req-body"
+              spellCheck={false}
+              placeholder='{"id": "{{userId}}"}'
+              value={body.variables}
+              onChange={(e) => onChange({ ...body, variables: e.target.value })}
+            />
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
-/** Line numbers are one text node beside the body, so even a 2 MB body stays two DOM nodes. */
-function CodeView({ text }: { text: string }) {
-  const lineCount = text.split("\n").length;
-  const gutter = Array.from({ length: lineCount }, (_, i) => i + 1).join("\n");
+function FormDataEditor(props: { rows: FormDataRow[]; onChange: (rows: FormDataRow[]) => void }) {
+  const { rows, onChange } = props;
+  const shown: FormDataRow[] = [...rows, { key: "", value: "", kind: "text", enabled: true }];
+  const set = (i: number, change: Partial<FormDataRow>) =>
+    onChange(
+      i === rows.length
+        ? [...rows, { ...shown[i], ...change }]
+        : rows.map((r, j) => (j === i ? { ...r, ...change } : r))
+    );
+
   return (
-    <div className="req-code" role="tabpanel">
-      <pre className="req-gutter" aria-hidden="true">
-        {gutter}
-      </pre>
-      <pre className="req-code-text">{text}</pre>
+    <>
+      {shown.map((row, i) => {
+        const blank = i === rows.length;
+        return (
+          <div className="req-kv req-kv--formdata" key={i} data-disabled={!row.enabled || undefined}>
+            <input
+              type="checkbox"
+              checked={row.enabled}
+              disabled={blank}
+              onChange={(e) => set(i, { enabled: e.target.checked })}
+            />
+            <input
+              className="req-cell"
+              placeholder={`Field ${i + 1}`}
+              spellCheck={false}
+              value={row.key}
+              onChange={(e) => set(i, { key: e.target.value })}
+            />
+            <select
+              className="req-cell req-kind-select"
+              value={row.kind}
+              onChange={(e) => set(i, { kind: e.target.value === "file" ? "file" : "text" })}
+            >
+              <option value="text">Text</option>
+              <option value="file">File</option>
+            </select>
+            <div className="req-formdata-val">
+              <input
+                className="req-cell"
+                placeholder={row.kind === "file" ? "~/path/to/file.png or {{filePath}}" : "Value"}
+                spellCheck={false}
+                value={row.value}
+                onChange={(e) => set(i, { value: e.target.value })}
+              />
+              {row.kind === "file" && (
+                <button
+                  type="button"
+                  className="refresh-btn"
+                  onClick={async () => {
+                    const picked = await pickLocalPath("file");
+                    if (picked) set(i, { value: picked });
+                  }}
+                >
+                  Browse…
+                </button>
+              )}
+            </div>
+            {blank ? (
+              <span />
+            ) : (
+              <button
+                type="button"
+                className="refresh-btn"
+                onClick={() => onChange(rows.filter((_, j) => j !== i))}
+              >
+                ×
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function ExamplesPanel(props: {
+  examples: SavedExample[];
+  selected: SavedExample | null;
+  onSelect: (id: string) => void;
+  onCompare: (id: string) => void;
+  onDelete: (id: string) => void;
+}) {
+  if (props.examples.length === 0) {
+    return (
+      <p className="req-note">
+        No saved examples yet. Import a Postman collection with examples, or send a request and click{" "}
+        <strong>Save example</strong>.
+      </p>
+    );
+  }
+  const ex = props.selected ?? props.examples[0];
+  let pretty = ex.body;
+  try {
+    pretty = JSON.stringify(JSON.parse(ex.body), null, 2);
+  } catch {
+    /* non-JSON body */
+  }
+  const tone = ex.status < 300 ? "ok" : ex.status < 400 ? "redirect" : "bad";
+
+  return (
+    <div className="req-examples-split">
+      <div className="req-examples-list">
+        {props.examples.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className="req-example-item"
+            data-active={item.id === ex.id || undefined}
+            onClick={() => props.onSelect(item.id)}
+          >
+            <span
+              className="req-example-status"
+              data-tone={item.status < 300 ? "ok" : item.status < 400 ? "redirect" : "bad"}
+            >
+              {item.status}
+            </span>
+            <span className="req-tree-name">{item.name}</span>
+          </button>
+        ))}
+      </div>
+      <div className="req-example-detail">
+        <div className="req-section-head">
+          <span>
+            <strong data-tone={tone}>
+              {ex.status} {ex.statusText}
+            </strong>{" "}
+            — {ex.name}
+          </span>
+          <div className="req-res-actions">
+            <button type="button" className="refresh-btn" onClick={() => props.onCompare(ex.id)}>
+              Diff vs live
+            </button>
+            <button type="button" className="refresh-btn" onClick={() => props.onDelete(ex.id)}>
+              Delete
+            </button>
+          </div>
+        </div>
+        {ex.originalRequest && (
+          <div className="req-url-preview">
+            <span className="req-method-label" data-method={ex.originalRequest.method}>
+              {ex.originalRequest.method}
+            </span>
+            <code className="req-url-preview-val">{ex.originalRequest.url}</code>
+          </div>
+        )}
+        <CodeView text={pretty} />
+      </div>
     </div>
   );
 }

@@ -941,6 +941,7 @@ export function useRequests() {
     saveEnvsDoc,
     upsertEnvVariable,
     tabs,
+    drafts: tabs,
     currentTab,
     currentContext,
     currentOutcome: currentTab ? outcomes[currentTab.id] : undefined,
