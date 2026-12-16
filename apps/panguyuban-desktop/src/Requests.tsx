@@ -633,10 +633,12 @@ export function RequestsView({ requests }: { requests: Requests }) {
             </form>
 
             <RequestsResponse
+              key={currentTab.id}
               draft={draft}
               outcome={currentOutcome}
               previousResponse={requests.previousResponse}
               activeEnv={activeEnv}
+              globals={envsDoc.globals}
               compareExampleId={compareExampleId}
               onClearCompareExample={() => setCompareExampleId(null)}
               onCancel={requests.cancelCurrent}
@@ -822,7 +824,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
                 className="btn btn--primary"
                 onClick={async () => {
                   const id = requests.pendingCloseDirty!.tabId;
-                  const saved = await requests.saveCurrentTab();
+                  const saved = await requests.saveTabById(id);
                   if (saved) requests.forceCloseTab(id);
                 }}
               >
@@ -1110,6 +1112,8 @@ function ExamplesPanel(props: {
   onCompare: (id: string) => void;
   onDelete: (id: string) => void;
 }) {
+  const [exTab, setExTab] = useState<"body" | "headers">("body");
+
   if (props.examples.length === 0) {
     return (
       <p className="req-note">
@@ -1173,7 +1177,42 @@ function ExamplesPanel(props: {
             <code className="req-url-preview-val">{ex.originalRequest.url}</code>
           </div>
         )}
-        <CodeView text={pretty} />
+        <div className="req-subtabs" role="tablist" aria-label="Example parts">
+          <button
+            type="button"
+            role="tab"
+            className="req-subtab"
+            aria-selected={exTab === "body"}
+            onClick={() => setExTab("body")}
+          >
+            Body
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className="req-subtab"
+            aria-selected={exTab === "headers"}
+            onClick={() => setExTab("headers")}
+          >
+            Headers<span className="req-subtab-count">{ex.headers.length}</span>
+          </button>
+        </div>
+        {exTab === "body" ? (
+          <CodeView text={pretty} />
+        ) : (
+          <div className="req-panel">
+            {ex.headers.length === 0 ? (
+              <p className="req-note">No saved headers.</p>
+            ) : (
+              ex.headers.map((h, i) => (
+                <div className="req-kv req-kv--read" key={i}>
+                  <span className="req-cell">{h.key}</span>
+                  <span className="req-cell">{h.value}</span>
+                </div>
+              ))
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

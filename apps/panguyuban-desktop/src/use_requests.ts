@@ -17,7 +17,9 @@ import { parsePostmanCollection, parsePostmanEnvironment, slugify } from "./post
 import {
   createLocalEnvironmentStore,
   defaultEnvironmentsDoc,
+  type DiskReloadEntry,
   findRequestContext,
+  mergeReloadedTabs,
   prepareOutgoingRequest,
 } from "./requests_logic";
 import type {
@@ -206,6 +208,8 @@ export function useRequests() {
 
   const loadedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
+  const tabsRef = useRef<OpenTab[]>(tabs);
+  tabsRef.current = tabs;
 
   // Initial load of meta, envs, legacy scratch tabs, and workspace folder
   useEffect(() => {
@@ -348,35 +352,45 @@ export function useRequests() {
       const tree = await requestsLoadWorkspace(root);
       setWorkspace(tree);
 
-      // Refresh clean saved tabs silently; mark dirty saved tabs if hash drifted
-      const snapshot = tabs;
-      const updated = await Promise.all(
-        snapshot.map(async (tab) => {
-          if (tab.kind !== "saved" || !tab.relPath) return tab;
+      // Read disk state for currently open saved tabs, then merge functionally so concurrent edits/deletes are never clobbered
+      const savedPaths = Array.from(
+        new Set(
+          tabsRef.current
+            .filter((t) => t.kind === "saved" && t.relPath)
+            .map((t) => t.relPath!)
+        )
+      );
+      const entries = await Promise.all(
+        savedPaths.map(async (relPath): Promise<[string, DiskReloadEntry<RequestFile>]> => {
           try {
-            const read = await requestsReadItem(root, tab.relPath);
-            if (read.hash === tab.diskHash) return { ...tab, externalDrift: false };
-            if (!tab.dirty) {
-              return { ...tab, draft: read.item, diskHash: read.hash, externalDrift: false };
-            }
-            return { ...tab, externalDrift: true };
+            const read = await requestsReadItem(root, relPath);
+            return [relPath, { ok: true, hash: read.hash, item: read.item }];
           } catch {
-            return { ...tab, externalDrift: true };
+            return [relPath, { ok: false }];
           }
         })
       );
-      setTabs(updated);
+      const diskResults = new Map<string, DiskReloadEntry<RequestFile>>(entries);
+      setTabs((curr) => mergeReloadedTabs(curr, diskResults));
     },
-    [meta.workspaceDir, tabs]
+    [meta.workspaceDir]
   );
 
   const setWorkspaceDir = useCallback(
     async (dir: string) => {
       const trimmed = dir.trim() || DEFAULT_WORKSPACE_DIR;
       setMeta((m) => ({ ...m, workspaceDir: trimmed }));
+      // Close clean saved tabs from the previous workspace so they don't show false externalDrift
+      const remaining = tabsRef.current.filter((t) => t.kind !== "saved" || t.dirty);
+      const nextTabs = remaining.length > 0 ? remaining : [makeScratchTab()];
+      tabsRef.current = nextTabs;
+      setTabs(nextTabs);
+      if (!nextTabs.some((t) => t.id === activeTabId)) {
+        setActiveTabId(nextTabs[0].id);
+      }
       await reloadWorkspace(trimmed);
     },
-    [reloadWorkspace]
+    [activeTabId, reloadWorkspace]
   );
 
   const toggleSidebar = useCallback(() => {
@@ -570,22 +584,36 @@ export function useRequests() {
     [currentTab, saveTab]
   );
 
+  const saveTabById = useCallback(
+    async (tabId: string, force = false) => {
+      const target = tabsRef.current.find((t) => t.id === tabId);
+      if (!target) return false;
+      return saveTab(target, force);
+    },
+    [saveTab]
+  );
+
   const reloadTabFromDisk = useCallback(
     async (tabId: string) => {
-      const tab = tabs.find((t) => t.id === tabId);
+      const tab = tabsRef.current.find((t) => t.id === tabId);
       if (!tab?.relPath) return;
-      const read = await requestsReadItem(meta.workspaceDir, tab.relPath);
-      setTabs((all) =>
-        all.map((t) =>
-          t.id === tabId
-            ? { ...t, draft: read.item, diskHash: read.hash, dirty: false, externalDrift: false }
-            : t
-        )
-      );
-      setPendingConflict(null);
-      flashNotice(`Reloaded ${read.item.name} from disk`);
+      try {
+        const read = await requestsReadItem(meta.workspaceDir, tab.relPath);
+        setTabs((all) =>
+          all.map((t) =>
+            t.id === tabId
+              ? { ...t, draft: read.item, diskHash: read.hash, dirty: false, externalDrift: false }
+              : t
+          )
+        );
+        setPendingConflict(null);
+        flashNotice(`Reloaded ${read.item.name} from disk`);
+      } catch (err) {
+        setPendingConflict(null);
+        flashNotice(`Could not reload '${tab.relPath}': ${err instanceof Error ? err.message : String(err)}`);
+      }
     },
-    [meta.workspaceDir, tabs, flashNotice]
+    [meta.workspaceDir, flashNotice]
   );
 
   const resolveConflict = useCallback(
@@ -609,22 +637,48 @@ export function useRequests() {
     async (targetDirRelPath: string, name: string) => {
       if (!currentTab) return;
       const cleanName = name.trim() || "Untitled Request";
-      const fileName = `${slugify(cleanName)}.json`;
-      const relPath = targetDirRelPath ? `${targetDirRelPath}/${fileName}` : fileName;
+      const baseSlug = slugify(cleanName);
+      const existingPaths = new Set<string>();
+      const collect = (
+        folders: WorkspaceTree["collections"][number]["folders"],
+        reqs: WorkspaceTree["collections"][number]["requests"]
+      ) => {
+        reqs.forEach((r) => existingPaths.add(r.relPath));
+        folders.forEach((f) => collect(f.folders, f.requests));
+      };
+      workspace.collections.forEach((c) => collect(c.folders, c.requests));
+
+      let relPath = targetDirRelPath ? `${targetDirRelPath}/${baseSlug}.json` : `${baseSlug}.json`;
+      if (existingPaths.has(relPath)) {
+        for (let i = 2; i < 1000; i++) {
+          const alt = targetDirRelPath
+            ? `${targetDirRelPath}/${baseSlug}-${i}.json`
+            : `${baseSlug}-${i}.json`;
+          if (!existingPaths.has(alt)) {
+            relPath = alt;
+            break;
+          }
+        }
+      }
+
       const nextDraft: RequestFile = { ...currentTab.draft, name: cleanName };
-      const hash = await requestsWriteItem(meta.workspaceDir, relPath, nextDraft, null, true);
-      setTabs((all) =>
-        all.map((t) =>
-          t.id === currentTab.id
-            ? { kind: "saved", id: nextDraft.id, relPath, diskHash: hash, dirty: false, draft: nextDraft }
-            : t
-        )
-      );
-      const tree = await requestsLoadWorkspace(meta.workspaceDir);
-      setWorkspace(tree);
-      flashNotice(`Saved to ${relPath}`);
+      try {
+        const hash = await requestsWriteItem(meta.workspaceDir, relPath, nextDraft, null, false);
+        setTabs((all) =>
+          all.map((t) =>
+            t.id === currentTab.id
+              ? { kind: "saved", id: nextDraft.id, relPath, diskHash: hash, dirty: false, draft: nextDraft }
+              : t
+          )
+        );
+        const tree = await requestsLoadWorkspace(meta.workspaceDir);
+        setWorkspace(tree);
+        flashNotice(`Saved to ${relPath}`);
+      } catch (err) {
+        flashNotice(`Save failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
     },
-    [currentTab, meta.workspaceDir, flashNotice]
+    [currentTab, workspace, meta.workspaceDir, flashNotice]
   );
 
   const executeSend = useCallback(
@@ -800,17 +854,34 @@ export function useRequests() {
   const deleteNode = useCallback(
     async (relPath: string) => {
       await requestsDeletePath(meta.workspaceDir, relPath);
-      // Close any open tabs inside this deleted path
-      setTabs((all) => {
-        const kept = all.filter(
-          (t) => !(t.relPath && (t.relPath === relPath || t.relPath.startsWith(`${relPath}/`)))
-        );
-        return kept.length > 0 ? kept : [makeScratchTab()];
+      const removedIds: string[] = [];
+      const kept = tabsRef.current.filter((t) => {
+        const hit = Boolean(t.relPath && (t.relPath === relPath || t.relPath.startsWith(`${relPath}/`)));
+        if (hit) removedIds.push(t.id);
+        return !hit;
       });
+      const nextTabs = kept.length > 0 ? kept : [makeScratchTab()];
+      tabsRef.current = nextTabs;
+      setTabs(nextTabs);
+      if (removedIds.includes(activeTabId)) {
+        setActiveTabId(nextTabs[0].id);
+      }
+      if (removedIds.length > 0) {
+        setOutcomes((all) => {
+          const copy = { ...all };
+          removedIds.forEach((id) => delete copy[id]);
+          return copy;
+        });
+        setPreviousResponses((all) => {
+          const copy = { ...all };
+          removedIds.forEach((id) => delete copy[id]);
+          return copy;
+        });
+      }
       await reloadWorkspace();
       flashNotice(`Deleted ${relPath}`);
     },
-    [meta.workspaceDir, reloadWorkspace, flashNotice]
+    [meta.workspaceDir, activeTabId, reloadWorkspace, flashNotice]
   );
 
   const updateCollectionMeta = useCallback(
@@ -953,6 +1024,7 @@ export function useRequests() {
     forceCloseTab,
     updateCurrentDraft,
     saveCurrentTab,
+    saveTabById,
     reloadTabFromDisk,
     promoteScratchToCollection,
     sendCurrent,

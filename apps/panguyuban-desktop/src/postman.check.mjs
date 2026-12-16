@@ -212,6 +212,29 @@ const devEnv = parsePostmanEnvironment(JSON.stringify({ name: "Local Dev", value
 assert.equal(devEnv.color, "none");
 assert.equal(devEnv.isProtected, false);
 
+// Structured Postman v2.1 url object omitting url.raw
+const structuredUrlCol = parsePostmanCollection(
+  JSON.stringify({
+    info: { name: "OpenAPI Export" },
+    item: [
+      {
+        name: "Get Item",
+        request: {
+          method: "GET",
+          url: {
+            protocol: "https",
+            host: ["api", "example", "com"],
+            port: "8443",
+            path: ["v1", "items", ":id"],
+            variable: [{ key: "id", value: "9" }],
+          },
+        },
+      },
+    ],
+  })
+);
+assert.equal(structuredUrlCol.requests[0].item.url, "https://api.example.com:8443/v1/items/:id");
+
 // Invalid inputs throw
 assert.throws(() => parsePostmanCollection("{}"), /No item list|no item list/i);
 assert.throws(() => parsePostmanEnvironment("{}"), /Not a Postman environment/i);

@@ -301,6 +301,7 @@ export function prepareOutgoingRequest(
 
   const headers: [string, string][] = req.headers
     .filter((h) => h.enabled && h.key.trim() !== "")
+    .filter((h) => !(req.body.mode === "formdata" && h.key.trim().toLowerCase() === "content-type"))
     .map((h) => [sub(h.key.trim()), sub(h.value)]);
 
   const hasHeader = (name: string) => headers.some(([k]) => k.toLowerCase() === name.toLowerCase());
@@ -423,6 +424,77 @@ export function buildCurlCommand(prepared: {
 }
 
 const SENSITIVE_HEADERS = new Set(["authorization", "set-cookie", "cookie", "x-api-key"]);
+
+export function collectActiveSecrets(
+  activeEnv: EnvironmentConfig | null,
+  globals: EnvVariable[],
+  extraSecrets: string[] = []
+): string[] {
+  const set = new Set<string>();
+  for (const s of extraSecrets) {
+    if (s && s.length >= 3) set.add(s);
+  }
+  if (activeEnv) {
+    for (const v of activeEnv.variables) {
+      if (v.enabled && v.secret && v.value.length >= 3) set.add(v.value);
+    }
+  }
+  for (const g of globals) {
+    if (g.enabled && g.secret && g.value.length >= 3) set.add(g.value);
+  }
+  return Array.from(set).sort((a, b) => b.length - a.length);
+}
+
+export function redactText(text: string, secretValues: string[]): string {
+  const activeSecrets = Array.from(new Set(secretValues.filter((s) => s && s.length >= 3))).sort(
+    (a, b) => b.length - a.length
+  );
+  let out = text;
+  for (const sec of activeSecrets) {
+    if (out.includes(sec)) {
+      out = out.split(sec).join("[REDACTED]");
+    }
+  }
+  return out;
+}
+
+export function redactOriginalRequest(
+  orig: { method: string; url: string; headers: KeyValueRow[]; body?: string },
+  secretValues: string[]
+): { method: string; url: string; headers: KeyValueRow[]; body?: string } {
+  const headers: KeyValueRow[] = orig.headers.map((h) => {
+    if (SENSITIVE_HEADERS.has(h.key.trim().toLowerCase())) {
+      return { ...h, value: "[REDACTED]" };
+    }
+    return { ...h, value: redactText(h.value, secretValues) };
+  });
+  return {
+    method: orig.method,
+    url: redactText(orig.url, secretValues),
+    headers,
+    ...(orig.body !== undefined ? { body: redactText(orig.body, secretValues) } : {}),
+  };
+}
+
+export type DiskReloadEntry<D> = { ok: true; hash: string; item: D } | { ok: false };
+
+/** Merges disk reload reads into current live tabs without resurrecting closed/deleted tabs or overwriting dirty edits. */
+export function mergeReloadedTabs<
+  T extends { kind: "saved" | "scratch"; relPath?: string; diskHash?: string; dirty: boolean; externalDrift?: boolean; draft: D },
+  D,
+>(currentTabs: T[], diskResults: Map<string, DiskReloadEntry<D>>): T[] {
+  return currentTabs.map((tab) => {
+    if (tab.kind !== "saved" || !tab.relPath) return tab;
+    const entry = diskResults.get(tab.relPath);
+    if (!entry) return tab;
+    if (!entry.ok) return { ...tab, externalDrift: true };
+    if (entry.hash === tab.diskHash) return { ...tab, externalDrift: false };
+    if (!tab.dirty) {
+      return { ...tab, draft: entry.item, diskHash: entry.hash, externalDrift: false };
+    }
+    return { ...tab, externalDrift: true };
+  });
+}
 
 export function redactExampleCapture(
   response: { status: number; statusText: string; headers: [string, string][]; body: string },

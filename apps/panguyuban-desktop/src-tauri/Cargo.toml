@@ -24,6 +24,8 @@ provider-github = { path = "../../../crates/provider-github" }
 provider-openai = { path = "../../../crates/provider-openai" }
 provider-plane = { path = "../../../crates/provider-plane" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+flate2 = "1"
+brotli = "9"
 rrule = "0.14"
 chrono-tz = "0.10"
 serde = { version = "1.0", features = ["derive"] }

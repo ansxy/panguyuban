@@ -43,6 +43,10 @@ interface PmEvent {
 
 interface PmUrlObj {
   raw?: string;
+  protocol?: string;
+  host?: string | string[];
+  port?: string | number;
+  path?: string | string[];
   query?: PmPair[];
   variable?: PmPair[];
 }
@@ -235,6 +239,17 @@ function parseBody(body: PmBody | undefined): BodyConfig {
   }
 }
 
+function buildUrlFromParts(u: PmUrlObj): string {
+  if (u.raw && u.raw.trim() !== "") return u.raw;
+  const host = Array.isArray(u.host) ? u.host.filter(Boolean).join(".") : (u.host ?? "");
+  const path = Array.isArray(u.path) ? u.path.filter((p) => p !== "").join("/") : (u.path ?? "").replace(/^\/+/, "");
+  const protocol = u.protocol ? `${u.protocol.replace(/:$/, "")}://` : "";
+  const port = u.port !== undefined && String(u.port).trim() !== "" ? `:${String(u.port).trim()}` : "";
+  if (!host && !path) return "";
+  if (!host) return path.startsWith("/") ? path : `/${path}`;
+  return `${protocol}${host}${port}${path ? `/${path}` : ""}`;
+}
+
 function parseExamples(responses: PmResponse[] | undefined): SavedExample[] {
   if (!Array.isArray(responses)) return [];
   return responses.map((res, idx) => {
@@ -249,7 +264,7 @@ function parseExamples(responses: PmResponse[] | undefined): SavedExample[] {
     if (res.originalRequest) {
       const orig: PmRequest =
         typeof res.originalRequest === "string" ? { url: res.originalRequest } : res.originalRequest;
-      const origUrl = typeof orig.url === "string" ? orig.url : (orig.url?.raw ?? "");
+      const origUrl = typeof orig.url === "string" ? orig.url : orig.url ? buildUrlFromParts(orig.url) : "";
       const origBody = orig.body?.mode === "raw" ? orig.body.raw : undefined;
       example.originalRequest = {
         method: (orig.method ?? "GET").toUpperCase(),
@@ -273,7 +288,7 @@ function parseRequestItem(item: PmItem): ImportedRequestPayload {
   if (typeof req.url === "string") {
     rawUrl = req.url;
   } else if (req.url) {
-    rawUrl = req.url.raw ?? "";
+    rawUrl = buildUrlFromParts(req.url);
     if (Array.isArray(req.url.query) && req.url.query.length > 0) {
       params = parseKvRows(req.url.query);
       rawUrl = stripQuerySuffix(rawUrl);

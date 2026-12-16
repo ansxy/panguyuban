@@ -278,6 +278,12 @@ fn scan_directory(
     };
 
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
@@ -285,7 +291,7 @@ fn scan_directory(
         if fname.starts_with('.') {
             continue;
         }
-        if path.is_dir() {
+        if ft.is_dir() {
             let meta = read_json_file(&path.join("_folder.json")).unwrap_or_else(|| json!({}));
             let id = meta
                 .get("id")
@@ -398,11 +404,17 @@ pub fn load_workspace(root: &str) -> Result<WorkspaceTree, String> {
         .map_err(|e| format!("Could not read workspace folder '{}': {e}", root_display))?;
 
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() || !ft.is_dir() {
+            continue;
+        }
         let path = entry.path();
         let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if fname.starts_with('.') || !path.is_dir() {
+        if fname.starts_with('.') {
             continue;
         }
         let meta = read_json_file(&path.join("_collection.json")).unwrap_or_else(|| json!({}));
@@ -496,6 +508,8 @@ pub fn write_item(
                     ));
                 }
             }
+        } else if full.exists() {
+            return Err(format!("CONFLICT: '{}' already exists on disk", rel_path));
         }
     }
 
@@ -923,6 +937,39 @@ mod tests {
         assert_eq!(new_rel, "col/sub/one.json");
         assert!(!root.join("col/one.json").exists());
         assert!(read_item(&root_str, "col/sub/one.json").is_ok());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_item_refuses_silent_overwrite_when_expected_hash_is_none() {
+        let root = temp_workspace();
+        let root_str = root.to_string_lossy().to_string();
+        std::fs::create_dir_all(root.join("col")).unwrap();
+        let item = json!({ "schemaVersion": 1, "id": "r1", "name": "One", "method": "GET", "url": "https://a.test", "params": [], "headers": [], "auth": { "type": "none" }, "body": { "mode": "none" }, "examples": [] });
+        write_item(&root_str, "col/one.json", &item, None, false).unwrap();
+
+        let err = write_item(&root_str, "col/one.json", &item, None, false).unwrap_err();
+        assert!(err.starts_with("CONFLICT:"), "expected CONFLICT, got: {err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_workspace_skips_directory_symlinks() {
+        let root = temp_workspace();
+        let root_str = root.to_string_lossy().to_string();
+        let col = root.join("col");
+        std::fs::create_dir_all(&col).unwrap();
+        std::fs::write(
+            col.join("_collection.json"),
+            r#"{"schemaVersion":1,"id":"c1","name":"Col","auth":{"type":"none"},"variables":[],"order":[]}"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&col, col.join("loop")).unwrap();
+
+        let tree = load_workspace(&root_str).unwrap();
+        assert_eq!(tree.collections.len(), 1);
+        assert_eq!(tree.collections[0].folders.len(), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

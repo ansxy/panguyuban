@@ -1,7 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { HttpResponse } from "./api";
-import { computeLineDiff, extractJsonPaths, redactExampleCapture } from "./requests_logic";
-import type { EnvironmentConfig, RequestFile, SavedExample } from "./requests_types";
+import {
+  collectActiveSecrets,
+  computeLineDiff,
+  extractJsonPaths,
+  redactExampleCapture,
+  redactOriginalRequest,
+  redactText,
+} from "./requests_logic";
+import type { EnvironmentConfig, EnvVariable, RequestFile, SavedExample } from "./requests_types";
 import type { RequestOutcome } from "./use_requests";
 
 function formatSize(bytes: number): string {
@@ -24,6 +31,7 @@ interface Props {
   outcome: RequestOutcome | undefined;
   previousResponse: HttpResponse | undefined;
   activeEnv: EnvironmentConfig | null;
+  globals: EnvVariable[];
   compareExampleId: string | null;
   onClearCompareExample: () => void;
   onCancel: () => void;
@@ -36,6 +44,7 @@ export function RequestsResponse({
   outcome,
   previousResponse,
   activeEnv,
+  globals,
   compareExampleId,
   onClearCompareExample,
   onCancel,
@@ -82,6 +91,14 @@ export function RequestsResponse({
 
   const res = outcome && "response" in outcome ? outcome.response : null;
   const usedSecretValues = outcome && "response" in outcome ? outcome.usedSecretValues : [];
+  const allActiveSecrets = useMemo(
+    () => collectActiveSecrets(activeEnv, globals, usedSecretValues),
+    [activeEnv, globals, usedSecretValues]
+  );
+  const safeFinalUrl = useMemo(
+    () => (res?.final_url ? redactText(res.final_url, allActiveSecrets) : ""),
+    [res?.final_url, allActiveSecrets]
+  );
 
   const displayText = useMemo(() => {
     if (!res) return "";
@@ -139,7 +156,7 @@ export function RequestsResponse({
     if (!res) return;
     const redacted = redactExampleCapture(
       { status: res.status, statusText: res.status_text, headers: res.headers, body: res.body },
-      usedSecretValues
+      allActiveSecrets
     );
     setSaveModal({
       name: `${res.status} ${res.status_text || "Response"}`.trim(),
@@ -155,16 +172,20 @@ export function RequestsResponse({
     e.preventDefault();
     if (!saveModal) return;
     const originalBody = draft.body.mode === "raw" ? draft.body.raw : undefined;
-    const example: SavedExample = {
-      id: crypto.randomUUID(),
-      name: saveModal.name.trim() || `${saveModal.status} Response`,
-      // Always store unexpanded {{var}} template without injected AuthConfig headers
-      originalRequest: {
+    const safeOriginal = redactOriginalRequest(
+      {
         method: draft.method,
         url: draft.url,
         headers: draft.headers.filter((h) => h.key.trim() !== ""),
         ...(originalBody !== undefined ? { body: originalBody } : {}),
       },
+      allActiveSecrets
+    );
+    const example: SavedExample = {
+      id: crypto.randomUUID(),
+      name: saveModal.name.trim() || `${saveModal.status} Response`,
+      // Always store unexpanded {{var}} template with sensitive headers & secrets scrubbed
+      originalRequest: safeOriginal,
       status: saveModal.status,
       statusText: saveModal.statusText,
       headers: saveModal.headers,
@@ -451,9 +472,9 @@ export function RequestsResponse({
         >
           Headers<span className="req-subtab-count">{res!.headers.length}</span>
         </button>
-        {res!.final_url && (
-          <span className="req-final-url" title={res!.final_url}>
-            {res!.final_url}
+        {safeFinalUrl && (
+          <span className="req-final-url" title={safeFinalUrl}>
+            {safeFinalUrl}
           </span>
         )}
       </div>

@@ -2,6 +2,7 @@
 //! CORS rules don't apply, and big responses are cut off before they reach the UI.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -202,6 +203,46 @@ pub async fn send(req: HttpRequest) -> Result<HttpResponse, String> {
     send_with_registry(&HttpRegistry::default(), req).await
 }
 
+fn decode_content_encoding(
+    raw: &[u8],
+    encoding: Option<&str>,
+    max_bytes: usize,
+) -> (Vec<u8>, bool) {
+    let Some(enc) = encoding.map(|s| s.trim().to_ascii_lowercase()) else {
+        return (raw.to_vec(), false);
+    };
+    let limit = (max_bytes + 1) as u64;
+    let mut out = Vec::new();
+    let res = match enc.as_str() {
+        "gzip" | "x-gzip" => flate2::read::GzDecoder::new(raw)
+            .take(limit)
+            .read_to_end(&mut out),
+        "deflate" => flate2::read::ZlibDecoder::new(raw)
+            .take(limit)
+            .read_to_end(&mut out)
+            .or_else(|_| {
+                out.clear();
+                flate2::read::DeflateDecoder::new(raw)
+                    .take(limit)
+                    .read_to_end(&mut out)
+            }),
+        "br" => brotli::Decompressor::new(raw, 4096)
+            .take(limit)
+            .read_to_end(&mut out),
+        _ => return (raw.to_vec(), false),
+    };
+    match res {
+        Ok(_) => {
+            let truncated = out.len() > max_bytes;
+            if truncated {
+                out.truncate(max_bytes);
+            }
+            (out, truncated)
+        }
+        Err(_) => (raw.to_vec(), false),
+    }
+}
+
 pub async fn send_with_registry(
     registry: &HttpRegistry,
     req: HttpRequest,
@@ -210,9 +251,13 @@ pub async fn send_with_registry(
         .map_err(|_| format!("Invalid method: {}", req.method))?;
     let mut builder = client().request(method, req.url.trim());
 
+    let is_multipart = matches!(req.body_payload, Some(BodyPayload::Multipart { .. }));
     let mut has_content_type = false;
     for (name, value) in req.headers.iter().filter(|(n, _)| !n.trim().is_empty()) {
         if name.trim().eq_ignore_ascii_case("content-type") {
+            if is_multipart {
+                continue;
+            }
             has_content_type = true;
         }
         builder = builder.header(name.trim(), value.trim());
@@ -255,7 +300,7 @@ pub async fn send_with_registry(
         let mut res = builder.send().await.map_err(|e| e.to_string())?;
         let status = res.status();
         let final_url = res.url().to_string();
-        let headers = res
+        let headers: Vec<(String, String)> = res
             .headers()
             .iter()
             .map(|(k, v)| (k.to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
@@ -269,13 +314,24 @@ pub async fn send_with_registry(
             body.extend_from_slice(&chunk[..chunk.len().min(room)]);
         }
 
+        let content_encoding = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-encoding"))
+            .map(|(_, v)| v.as_str());
+        let wire_truncated = size > body.len();
+        let (decoded, decode_truncated) = if wire_truncated {
+            (body, false)
+        } else {
+            decode_content_encoding(&body, content_encoding, MAX_BODY_BYTES)
+        };
+
         Ok(HttpResponse {
             status: status.as_u16(),
             status_text: status.canonical_reason().unwrap_or("").to_string(),
             headers,
-            body: String::from_utf8_lossy(&body).into_owned(),
+            body: String::from_utf8_lossy(&decoded).into_owned(),
             size,
-            truncated: size > body.len(),
+            truncated: wire_truncated || decode_truncated,
             elapsed_ms: started.elapsed().as_millis() as u64,
             final_url,
         })
@@ -490,5 +546,61 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("Cancelled"), "expected Cancelled error, got: {err}");
         assert!(!registry.cancel("req-cancel-1"));
+    }
+
+    #[tokio::test]
+    async fn multipart_strips_duplicate_content_type_header() {
+        let (url, rx) = serve_capture(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
+        let res = send(HttpRequest {
+            request_id: None,
+            method: "POST".into(),
+            url,
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: String::new(),
+            body_payload: Some(BodyPayload::Multipart {
+                parts: vec![MultipartPart::Text {
+                    name: "k".into(),
+                    value: "v".into(),
+                }],
+            }),
+        })
+        .await
+        .unwrap();
+        assert_eq!(res.status, 200);
+        let raw = String::from_utf8_lossy(&rx.recv().unwrap()).to_lowercase();
+        let ct_lines: Vec<&str> = raw
+            .lines()
+            .filter(|l| l.starts_with("content-type:"))
+            .collect();
+        assert_eq!(ct_lines.len(), 1, "expected exactly 1 Content-Type header, got: {ct_lines:?}");
+        assert!(ct_lines[0].contains("multipart/form-data; boundary="));
+    }
+
+    #[tokio::test]
+    async fn decompresses_gzip_response_body() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(br#"{"hello":"world"}"#).unwrap();
+        let gz = enc.finish().unwrap();
+        let mut resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+            gz.len()
+        )
+        .into_bytes();
+        resp.extend_from_slice(&gz);
+        let url = serve_once(resp);
+
+        let res = send(HttpRequest {
+            request_id: None,
+            method: "GET".into(),
+            url,
+            headers: vec![],
+            body: String::new(),
+            body_payload: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(res.body, r#"{"hello":"world"}"#);
     }
 }

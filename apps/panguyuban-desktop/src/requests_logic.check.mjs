@@ -6,8 +6,11 @@ import {
   createLocalEnvironmentStore,
   extractJsonPaths,
   hasLiteralCredential,
+  mergeReloadedTabs,
   prepareOutgoingRequest,
   redactExampleCapture,
+  redactOriginalRequest,
+  redactText,
   resolveEffectiveAuth,
   resolvePathParams,
   searchWorkspaceTree,
@@ -244,5 +247,61 @@ assert.equal(reloadedDoc.environments[0].name, "Staging");
 mem.set("requests_envs", "{broken");
 const fallbackDoc = await envStore.load();
 assert.deepEqual(fallbackDoc.environments, []);
+
+// 11. Multipart strips caller-supplied Content-Type (prevents duplicate header & bad curl)
+const mpPrepared = prepareOutgoingRequest(
+  {
+    ...reqFile,
+    headers: [
+      { key: "Content-Type", value: "application/json", enabled: true },
+      { key: "X-Custom", value: "1", enabled: true },
+    ],
+    body: { mode: "formdata", rows: [{ key: "a", value: "1", kind: "text", enabled: true }] },
+  },
+  activeEnv,
+  collectionVars,
+  globals,
+  []
+);
+assert.equal(mpPrepared.headers.some(([k]) => k.toLowerCase() === "content-type"), false);
+assert.equal(mpPrepared.headers.some(([k]) => k === "X-Custom"), true);
+
+// 12. redactText & redactOriginalRequest scrub secrets and sensitive headers
+assert.equal(
+  redactText("https://api.test/x?key=tok_secret_999&a=1", ["tok_secret_999"]),
+  "https://api.test/x?key=[REDACTED]&a=1"
+);
+const origRedacted = redactOriginalRequest(
+  {
+    method: "POST",
+    url: "https://api.test/u?key=tok_secret_999",
+    headers: [
+      { key: "Authorization", value: "Bearer raw_leak", enabled: true },
+      { key: "X-Api-Key", value: "key_123", enabled: true },
+      { key: "Accept", value: "application/json", enabled: true },
+    ],
+    body: '{"secret":"tok_secret_999"}',
+  },
+  ["tok_secret_999"]
+);
+assert.equal(origRedacted.url, "https://api.test/u?key=[REDACTED]");
+assert.equal(origRedacted.headers.find((h) => h.key === "Authorization")?.value, "[REDACTED]");
+assert.equal(origRedacted.headers.find((h) => h.key === "X-Api-Key")?.value, "[REDACTED]");
+assert.equal(origRedacted.headers.find((h) => h.key === "Accept")?.value, "application/json");
+assert.equal(origRedacted.body, '{"secret":"[REDACTED]"}');
+
+// 13. mergeReloadedTabs never resurrects deleted tabs and preserves concurrent edits
+const liveTabs = [
+  { kind: "saved", id: "t-keep", relPath: "col/keep.json", diskHash: "h1", dirty: true, draft: { name: "Edited" } },
+];
+const diskResults = new Map([
+  ["col/deleted.json", { ok: false }],
+  ["col/keep.json", { ok: true, hash: "h2", item: { name: "DiskVersion" } }],
+]);
+const merged = mergeReloadedTabs(liveTabs, diskResults);
+assert.equal(merged.length, 1);
+assert.equal(merged[0].id, "t-keep");
+assert.equal(merged[0].draft.name, "Edited");
+assert.equal(merged[0].externalDrift, true);
 
 console.log("requests_logic: ok");
