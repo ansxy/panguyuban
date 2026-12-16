@@ -957,8 +957,16 @@ async fn roster_remove(slug: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn send_http(request: http::HttpRequest) -> Result<http::HttpResponse, String> {
-    http::send(request).await
+async fn send_http(
+    registry: tauri::State<'_, http::HttpRegistry>,
+    request: http::HttpRequest,
+) -> Result<http::HttpResponse, String> {
+    http::send_with_registry(&registry, request).await
+}
+
+#[tauri::command]
+fn cancel_http(registry: tauri::State<'_, http::HttpRegistry>, request_id: String) -> bool {
+    registry.cancel(&request_id)
 }
 
 #[tauri::command]
@@ -1108,6 +1116,7 @@ pub fn run() {
         .manage(controller)
         .manage(Tracker::default())
         .manage(terminal::Terminals::default())
+        .manage(http::HttpRegistry::default())
         .manage(bot_manager)
         .on_menu_event(|app, event| {
             if event.id() == CLOSE_WINDOW {
@@ -1164,6 +1173,7 @@ pub fn run() {
             folder_read_file,
             folder_changes,
             send_http,
+            cancel_http,
             app_data_get,
             app_data_set,
             provider_models,
