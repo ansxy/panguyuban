@@ -1,0 +1,248 @@
+import assert from "node:assert/strict";
+import {
+  buildCurlCommand,
+  buildVariableMap,
+  computeLineDiff,
+  createLocalEnvironmentStore,
+  extractJsonPaths,
+  hasLiteralCredential,
+  prepareOutgoingRequest,
+  redactExampleCapture,
+  resolveEffectiveAuth,
+  resolvePathParams,
+  searchWorkspaceTree,
+  substituteVars,
+} from "./requests_logic.ts";
+
+// 1. Variable precedence (Active Env > Collection > Globals) + single-pass non-recursion + redaction
+const activeEnv = {
+  id: "env-1",
+  name: "Staging",
+  color: "amber",
+  isProtected: false,
+  variables: [
+    { key: "host", value: "staging.example.com", enabled: true, secret: false },
+    { key: "token", value: "tok_secret_999", enabled: true, secret: true },
+    { key: "tricky", value: "{{host}}", enabled: true, secret: false },
+    { key: "disabledKey", value: "ignored", enabled: false, secret: false },
+  ],
+};
+const collectionVars = [
+  { key: "host", value: "col.example.com", enabled: true },
+  { key: "ver", value: "v2", enabled: true },
+];
+const globals = [
+  { key: "ver", value: "v1", enabled: true, secret: false },
+  { key: "region", value: "ap-southeast-1", enabled: true, secret: false },
+];
+
+const vars = buildVariableMap(activeEnv, collectionVars, globals);
+assert.equal(vars.get("host")?.value, "staging.example.com");
+assert.equal(vars.get("host")?.source, "env");
+assert.equal(vars.get("ver")?.value, "v2");
+assert.equal(vars.get("ver")?.source, "collection");
+assert.equal(vars.get("region")?.value, "ap-southeast-1");
+assert.equal(vars.get("region")?.source, "global");
+assert.equal(vars.has("disabledKey"), false);
+
+// Single-pass: {{tricky}} expands to literal "{{host}}", NOT "staging.example.com"
+const sub = substituteVars("https://{{host}}/{{ver}}/{{tricky}}/{{missing}}?t={{token}}", vars);
+assert.equal(sub.text, "https://staging.example.com/v2/{{host}}/{{missing}}?t=tok_secret_999");
+assert.deepEqual(sub.unresolved, ["missing"]);
+assert.deepEqual(sub.usedSecrets, ["tok_secret_999"]);
+
+const redactedSub = substituteVars("https://{{host}}?t={{token}}", vars, { redactSecrets: true });
+assert.equal(redactedSub.text, "https://staging.example.com?t=•••");
+
+// 2. Path params (:id) without mangling host port :8080
+const pathRes = resolvePathParams(
+  "https://api.example.com:8080/users/:userId/files/:name",
+  [
+    { key: "userId", value: "42", enabled: true },
+    { key: "name", value: "my report/1", enabled: true },
+  ],
+  vars
+);
+assert.equal(pathRes.url, "https://api.example.com:8080/users/42/files/my%20report%2F1");
+assert.deepEqual(pathRes.unresolved, []);
+
+// 3. Auth inheritance & literal credential detection
+const inherited = resolveEffectiveAuth({ type: "inherit" }, [
+  { name: "Nested", auth: { type: "inherit" } },
+  { name: "Payments", auth: { type: "bearer", token: "{{token}}" } },
+]);
+assert.deepEqual(inherited.auth, { type: "bearer", token: "{{token}}" });
+assert.equal(inherited.inheritedFrom, "Payments");
+
+assert.equal(hasLiteralCredential({ type: "bearer", token: "sk_live_123" }), true);
+assert.equal(hasLiteralCredential({ type: "bearer", token: "{{token}}" }), false);
+assert.equal(hasLiteralCredential({ type: "basic", username: "a", password: "pw" }), true);
+assert.equal(hasLiteralCredential({ type: "basic", username: "a", password: "{{pw}}" }), false);
+assert.equal(hasLiteralCredential({ type: "none" }), false);
+
+// 4. prepareOutgoingRequest (auth + params + pathParams + GraphQL & multipart)
+const reqFile = {
+  schemaVersion: 1,
+  id: "r1",
+  name: "GraphQL",
+  method: "POST",
+  url: "https://{{host}}/{{ver}}/org/:orgId/graphql",
+  params: [{ key: "debug", value: "1", enabled: true }],
+  pathParams: [{ key: "orgId", value: "acme", enabled: true }],
+  headers: [{ key: "X-Region", value: "{{region}}", enabled: true }],
+  auth: { type: "inherit" },
+  body: { mode: "graphql", query: "query { me }", variables: '{"n":1}' },
+  examples: [],
+};
+const prepared = prepareOutgoingRequest(reqFile, activeEnv, collectionVars, globals, [
+  { name: "Payments", auth: { type: "bearer", token: "{{token}}" } },
+]);
+assert.equal(prepared.url, "https://staging.example.com/v2/org/acme/graphql?debug=1");
+assert.ok(prepared.headers.some(([k, v]) => k === "Authorization" && v === "Bearer tok_secret_999"));
+assert.ok(prepared.headers.some(([k, v]) => k === "X-Region" && v === "ap-southeast-1"));
+assert.ok(prepared.headers.some(([k, v]) => k.toLowerCase() === "content-type" && v === "application/json"));
+assert.equal(prepared.bodyPayload.mode, "raw");
+assert.deepEqual(JSON.parse(prepared.bodyPayload.text), { query: "query { me }", variables: { n: 1 } });
+
+// 5. buildCurlCommand
+const curl = buildCurlCommand({
+  method: "POST",
+  url: "https://api.example.com/upload",
+  headers: [["Authorization", "Bearer abc'def"]],
+  bodyPayload: {
+    mode: "multipart",
+    parts: [
+      { kind: "text", name: "tag", value: "v1" },
+      { kind: "file", name: "avatar", path: "/tmp/a.png" },
+    ],
+  },
+});
+assert.ok(curl.includes("curl -X POST 'https://api.example.com/upload'"));
+assert.ok(curl.includes("-H 'Authorization: Bearer abc'\\''def'"));
+assert.ok(curl.includes("-F 'tag=v1'"));
+assert.ok(curl.includes("-F 'avatar=@/tmp/a.png'"));
+
+// 6. redactExampleCapture
+const redacted = redactExampleCapture(
+  {
+    status: 200,
+    statusText: "OK",
+    headers: [
+      ["Content-Type", "application/json"],
+      ["Set-Cookie", "sid=xyz"],
+      ["Authorization", "Bearer leak"],
+      ["X-Echo", "val=tok_secret_999"],
+    ],
+    body: '{"echo":"tok_secret_999","ok":true}',
+  },
+  ["tok_secret_999", "a"] // short 1-char secrets ignored
+);
+assert.equal(redacted.headers.find((h) => h.key === "Set-Cookie")?.value, "[REDACTED]");
+assert.equal(redacted.headers.find((h) => h.key === "Authorization")?.value, "[REDACTED]");
+assert.equal(redacted.headers.find((h) => h.key === "X-Echo")?.value, "val=[REDACTED]");
+assert.equal(redacted.body, '{"echo":"[REDACTED]","ok":true}');
+assert.ok(redacted.redactedCount >= 3);
+
+// 7. Folder-first searchWorkspaceTree
+const tree = {
+  root: "/tmp/ws",
+  collections: [
+    {
+      id: "c1",
+      name: "Core",
+      relPath: "core",
+      auth: { type: "none" },
+      variables: [],
+      order: [],
+      folders: [
+        {
+          id: "f-pay",
+          name: "Payments",
+          relPath: "core/payments",
+          auth: { type: "inherit" },
+          order: [],
+          folders: [],
+          requests: [
+            {
+              id: "r-ref",
+              name: "Refund Charge",
+              method: "POST",
+              url: "{{baseUrl}}/refunds",
+              relPath: "core/payments/refund.json",
+              folderPath: "Core / Payments",
+              exampleCount: 1,
+            },
+          ],
+        },
+        {
+          id: "f-notes",
+          name: "Notes",
+          relPath: "core/notes",
+          auth: { type: "inherit" },
+          order: [],
+          folders: [],
+          requests: [
+            {
+              id: "r-note",
+              name: "Get Payments Note",
+              method: "GET",
+              url: "{{baseUrl}}/notes",
+              relPath: "core/notes/note.json",
+              folderPath: "Core / Notes",
+              exampleCount: 0,
+            },
+          ],
+        },
+      ],
+      requests: [],
+    },
+  ],
+};
+const payHits = searchWorkspaceTree(tree, "payments");
+assert.equal(payHits[0].kind, "folder");
+assert.equal(payHits[0].name, "Payments");
+const reqHits = payHits.filter((h) => h.kind === "request");
+assert.equal(reqHits[0].summary?.id, "r-ref"); // folder-matched request outranks non-folder request
+
+const multiHits = searchWorkspaceTree(tree, "payments refund");
+assert.equal(multiHits.length, 1);
+assert.equal(multiHits[0].summary?.id, "r-ref");
+
+// 8. computeLineDiff
+const diff = computeLineDiff("a\nb\nc", "a\nx\nc\nd");
+assert.deepEqual(diff, [
+  { kind: "same", text: "a" },
+  { kind: "del", text: "b" },
+  { kind: "add", text: "x" },
+  { kind: "same", text: "c" },
+  { kind: "add", text: "d" },
+]);
+
+// 9. extractJsonPaths
+const paths = extractJsonPaths('{"data":{"token":"abc","items":[{"id":7}]}}');
+assert.ok(paths.some((p) => p.path === "$.data.token" && p.value === "abc"));
+assert.ok(paths.some((p) => p.path === "$.data.items[0].id" && p.value === "7"));
+
+// 10. createLocalEnvironmentStore
+const mem = new Map();
+const envStore = createLocalEnvironmentStore(
+  async (k) => mem.get(k) ?? null,
+  async (k, v) => {
+    mem.set(k, v);
+  }
+);
+assert.equal(envStore.providerName(), "Local storage");
+const initialDoc = await envStore.load();
+assert.equal(initialDoc.schemaVersion, 1);
+assert.deepEqual(initialDoc.environments, []);
+await envStore.save({ schemaVersion: 1, activeId: "env-1", globals, environments: [activeEnv] });
+const reloadedDoc = await envStore.load();
+assert.equal(reloadedDoc.activeId, "env-1");
+assert.equal(reloadedDoc.environments[0].name, "Staging");
+
+// Corrupt JSON falls back cleanly
+mem.set("requests_envs", "{broken");
+const fallbackDoc = await envStore.load();
+assert.deepEqual(fallbackDoc.environments, []);
+
+console.log("requests_logic: ok");
