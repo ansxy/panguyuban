@@ -1,17 +1,49 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { type AgentSession, SpaceStatus, spaceStatus, type TermInfo } from "./api";
 import { HarnessIcon, shortModel, STATUS } from "./Agents";
-import { maxId, parseSaved, snapshot } from "./spaces_saved";
+import {
+  computeDropEdge,
+  type DropEdge,
+  findLeaf,
+  firstPane,
+  firstTerminalLeaf,
+  isViewLeaf,
+  mapPane,
+  maxId,
+  moveLeafToEdge,
+  paneIds,
+  type PaneLeaf,
+  type PaneNode,
+  type PaneSplit,
+  parseSaved,
+  snapshot,
+  type Space,
+  type SpaceViewSection,
+  splitLeafAtEdge,
+  type TermTab,
+  viewSectionsIn,
+} from "./spaces_saved";
 import { TerminalView } from "./Terminal";
-import { Icon } from "./ui";
+import { Icon, type IconName } from "./ui";
 
-/** A tab's panes: a leaf is one terminal (started in `cwd`), a split divides its box (`ratio` to `a`, half by default). */
-export type PaneLeaf = { pane: string; cwd: string; run?: string };
-export type PaneSplit = { dir: "row" | "col"; a: PaneNode; b: PaneNode; ratio?: number };
-export type PaneNode = PaneLeaf | PaneSplit;
-export type TermTab = { id: string; root: PaneNode; focused: string };
-/** A space is a set of terminal tabs, named after the folder its focused terminal is in. */
-export type Space = { id: string; tabs: TermTab[]; activeTab: string };
+export type { DropEdge, PaneLeaf, PaneNode, PaneSplit, Space, SpaceViewSection, TermTab };
+export { isViewLeaf, viewSectionsIn };
+
+export type DragPayload =
+  | { kind: "section"; section: SpaceViewSection; label: string; icon: IconName }
+  | { kind: "pane"; sourceSpaceId: string; sourceTabId: string; paneId: string; label: string; icon: IconName };
+
+export type HoverPaneTarget = { spaceId: string; tabId: string; paneId: string; edge: DropEdge };
+
+export type SpaceDragState = {
+  payload: DragPayload;
+  x: number;
+  y: number;
+  hoverSpaceId: string | null;
+  hoverPane: HoverPaneTarget | null;
+};
+
+export type SectionMeta = { label: string; icon: IconName };
 
 const STATUS_POLL_MS = 5_000;
 const HOME = "~";
@@ -19,6 +51,8 @@ const SAVED_KEY = "panguyuban.spaces";
 // After launch, resumed agents take a few seconds to start and be seen; until then the
 // saved layout (with their resume commands) is left as it was.
 const RESTORE_GRACE_MS = 8_000;
+const DRAG_THRESHOLD_PX = 6;
+const SPRING_LOAD_MS = 250;
 
 let seq = 0;
 const newId = () => `t${++seq}`;
@@ -35,19 +69,6 @@ function newSpace(): Space {
 
 export function spaceName(cwd: string): string {
   return cwd === HOME ? HOME : (cwd.split("/").filter(Boolean).pop() ?? cwd);
-}
-
-/** Replaces pane `id` with what `f` returns; null removes it and its split collapses. */
-function mapPane(node: PaneNode, id: string, f: (leaf: PaneLeaf) => PaneNode | null): PaneNode | null {
-  if ("pane" in node) return node.pane === id ? f(node) : node;
-  const a = mapPane(node.a, id, f);
-  const b = mapPane(node.b, id, f);
-  if (!a || !b) return a ?? b;
-  return { ...node, a, b };
-}
-
-function firstPane(node: PaneNode): string {
-  return "pane" in node ? node.pane : firstPane(node.a);
 }
 
 type Rect = { x: number; y: number; w: number; h: number };
@@ -89,15 +110,6 @@ function currentTabOf(space: Space | undefined): TermTab | undefined {
   return space?.tabs.find((t) => t.id === space.activeTab) ?? space?.tabs.at(-1);
 }
 
-function paneIds(node: PaneNode): string[] {
-  return "pane" in node ? [node.pane] : [...paneIds(node.a), ...paneIds(node.b)];
-}
-
-function findLeaf(node: PaneNode, id: string): PaneLeaf | undefined {
-  if ("pane" in node) return node.pane === id ? node : undefined;
-  return findLeaf(node.a, id) ?? findLeaf(node.b, id);
-}
-
 /** Last launch's spaces, with new ids continuing after the saved ones. */
 function restoreSpaces() {
   let raw: string | null = null;
@@ -112,8 +124,9 @@ function restoreSpaces() {
 }
 
 /**
- * Spaces and their terminal tabs. Shells end with the app, but the layout is saved:
- * the next launch reopens each pane in its folder, and resumes an agent that ran in it.
+ * Spaces and their tabs (terminals + embedded Panguyuban views). Shells end with the app,
+ * but the split layout is saved: the next launch reopens each terminal in its folder,
+ * restores embedded views, and resumes any agent that ran in a terminal.
  */
 export function useSpaces(sessions: AgentSession[], enabled = true) {
   const [restored] = useState(restoreSpaces);
@@ -131,8 +144,17 @@ export function useSpaces(sessions: AgentSession[], enabled = true) {
   const cwdOf = (space: Space | undefined): string => {
     const tab = currentTabOf(space);
     if (!tab) return HOME;
-    // Until a pane reports, the folder it was opened in.
-    return paneCwd[tab.focused] ?? findLeaf(tab.root, tab.focused)?.cwd ?? HOME;
+    const focused = findLeaf(tab.root, tab.focused);
+    if (focused && !isViewLeaf(focused)) {
+      return paneCwd[focused.pane] ?? focused.cwd;
+    }
+    const tabTerm = firstTerminalLeaf(tab.root);
+    if (tabTerm) return paneCwd[tabTerm.pane] ?? tabTerm.cwd;
+    for (const other of space?.tabs ?? []) {
+      const term = firstTerminalLeaf(other.root);
+      if (term) return paneCwd[term.pane] ?? term.cwd;
+    }
+    return HOME;
   };
 
   // Saved shortly after each change, so quitting at any moment keeps the last state.
@@ -182,7 +204,7 @@ export function useSpaces(sessions: AgentSession[], enabled = true) {
     setActiveId(space.id);
   }
 
-  /** New tab in the active space, in the folder its focused terminal is in. */
+  /** New tab in the active space, in the folder its terminal is in. */
   function openTab(): void {
     if (!active) return add();
     const tab = newTab(cwdOf(active));
@@ -214,12 +236,119 @@ export function useSpaces(sessions: AgentSession[], enabled = true) {
 
   function split(spaceId: string, tabId: string, paneId: string, dir: "row" | "col"): void {
     const pane = newId();
-    const cwd = paneCwd[paneId] ?? HOME;
+    const targetSpace = list.find((s) => s.id === spaceId);
+    const cwd = paneCwd[paneId] ?? cwdOf(targetSpace);
     updateTab(spaceId, tabId, (t) => ({
       ...t,
       root: mapPane(t.root, paneId, (leaf) => ({ dir, a: leaf, b: { pane, cwd } }))!,
       focused: pane,
     }));
+  }
+
+  /** Splits `targetPaneId` evenly (50/50) along `edge` with an embedded section view. */
+  function splitWithSection(
+    spaceId: string,
+    tabId: string,
+    targetPaneId: string,
+    section: SpaceViewSection,
+    edge: DropEdge
+  ): void {
+    const pane = newId();
+    updateTab(spaceId, tabId, (t) => ({
+      ...t,
+      root: splitLeafAtEdge(t.root, targetPaneId, { pane, kind: "view", section }, edge),
+      focused: pane,
+    }));
+  }
+
+  /** Splits a Space's currently active tab's focused pane with `section` on `edge`. */
+  function dropSectionOnSpace(spaceId: string, section: SpaceViewSection, edge: DropEdge = "right"): void {
+    const pane = newId();
+    updateSpace(spaceId, (s) => {
+      const tab = currentTabOf(s);
+      if (!tab) return s;
+      return {
+        ...s,
+        activeTab: tab.id,
+        tabs: s.tabs.map((t) =>
+          t.id === tab.id
+            ? {
+                ...t,
+                root: splitLeafAtEdge(t.root, t.focused, { pane, kind: "view", section }, edge),
+                focused: pane,
+              }
+            : t
+        ),
+      };
+    });
+  }
+
+  /** Moves an existing pane onto another pane's edge (keeping live shells intact within the same tab). */
+  function movePane(
+    srcSpaceId: string,
+    srcTabId: string,
+    srcPaneId: string,
+    dstSpaceId: string,
+    dstTabId: string,
+    dstPaneId: string,
+    edge: DropEdge
+  ): void {
+    if (srcSpaceId === dstSpaceId && srcTabId === dstTabId) {
+      if (srcPaneId === dstPaneId) return;
+      updateTab(srcSpaceId, srcTabId, (t) => ({
+        ...t,
+        root: moveLeafToEdge(t.root, srcPaneId, dstPaneId, edge),
+        focused: srcPaneId,
+      }));
+      return;
+    }
+
+    setList((all) => {
+      const srcSpace = all.find((s) => s.id === srcSpaceId);
+      const srcTab = srcSpace?.tabs.find((t) => t.id === srcTabId);
+      const sourceLeaf = srcTab ? findLeaf(srcTab.root, srcPaneId) : undefined;
+      if (!sourceLeaf) return all;
+
+      const movedLeaf: PaneLeaf = isViewLeaf(sourceLeaf)
+        ? sourceLeaf
+        : { pane: sourceLeaf.pane, cwd: paneCwd[srcPaneId] ?? sourceLeaf.cwd };
+
+      return all
+        .map((s) => {
+          let nextTabs = s.tabs;
+          if (s.id === dstSpaceId) {
+            nextTabs = nextTabs.map((t) =>
+              t.id === dstTabId
+                ? {
+                    ...t,
+                    root: splitLeafAtEdge(t.root, dstPaneId, movedLeaf, edge),
+                    focused: movedLeaf.pane,
+                  }
+                : t
+            );
+          }
+          if (s.id === srcSpaceId) {
+            nextTabs = nextTabs.flatMap((t) => {
+              if (t.id !== srcTabId) return [t];
+              const root = mapPane(t.root, srcPaneId, () => null);
+              if (!root) return [];
+              return [{ ...t, root, focused: t.focused === srcPaneId ? firstPane(root) : t.focused }];
+            });
+          }
+          const nextActive = nextTabs.some((t) => t.id === s.activeTab) ? s.activeTab : (nextTabs.at(-1)?.id ?? "");
+          return { ...s, tabs: nextTabs, activeTab: nextActive };
+        })
+        .filter((s) => s.tabs.length > 0);
+    });
+  }
+
+  /** Moves an existing pane directly onto another Space row (splits that Space's focused pane right). */
+  function movePaneToSpace(srcSpaceId: string, srcTabId: string, srcPaneId: string, dstSpaceId: string): void {
+    if (srcSpaceId === dstSpaceId) return;
+    const dstSpace = list.find((s) => s.id === dstSpaceId);
+    const dstTab = currentTabOf(dstSpace);
+    if (!dstTab) return;
+    movePane(srcSpaceId, srcTabId, srcPaneId, dstSpaceId, dstTab.id, dstTab.focused, "right");
   }
 
   /** Moves the divider of the split at `path`; `ratio` is the first side's share. */
@@ -245,7 +374,7 @@ export function useSpaces(sessions: AgentSession[], enabled = true) {
     );
   }
 
-  /** Makes `pane` the focused terminal of its tab, that tab current, and its space active. */
+  /** Makes `pane` the focused pane of its tab, that tab current, and its space active. */
   function showPane(spaceId: string, tabId: string, pane: string): void {
     updateSpace(spaceId, (s) => ({
       ...s,
@@ -273,9 +402,13 @@ export function useSpaces(sessions: AgentSession[], enabled = true) {
     selectTab: (tabId: string) => active && updateSpace(active.id, (s) => ({ ...s, activeTab: tabId })),
     closeTab: (tabId: string) => active && updateTab(active.id, tabId, () => null),
     split,
+    splitWithSection,
+    dropSectionOnSpace,
+    movePane,
+    movePaneToSpace,
     splitFocused: (dir: "row" | "col") => active && currentTab && split(active.id, currentTab.id, currentTab.focused, dir),
     closePane,
-    /** Closes the focused terminal of the current tab; the last one takes its tab with it. */
+    /** Closes the focused pane of the current tab; the last one takes its tab with it. */
     closeFocused: () => active && currentTab && closePane(active.id, currentTab.id, currentTab.focused),
     focusPane: (spaceId: string, tabId: string, paneId: string) =>
       updateTab(spaceId, tabId, (t) => (t.focused === paneId ? t : { ...t, focused: paneId })),
@@ -288,10 +421,190 @@ export function useSpaces(sessions: AgentSession[], enabled = true) {
 
 export type SpacesState = ReturnType<typeof useSpaces>;
 
+/**
+ * Pointer-based drag controller for dropping Panguyuban sections or existing Space panes
+ * onto any Space in the sidebar (spring-loaded hover) or onto any pane's 4 split edges.
+ * Uses pointer events rather than HTML5 DnD so it works reliably over xterm canvases in WKWebView.
+ */
+export function useSpaceDrag(
+  spaces: SpacesState,
+  onSwitchSpace: (spaceId: string) => void
+) {
+  const [drag, setDrag] = useState<SpaceDragState | null>(null);
+  const spacesRef = useRef(spaces);
+  spacesRef.current = spaces;
+  const switchRef = useRef(onSwitchSpace);
+  switchRef.current = onSwitchSpace;
+
+  const beginDrag = useCallback((payload: DragPayload, e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let active = false;
+    let latestState: SpaceDragState | null = null;
+    let springSpaceId: string | null = null;
+    let springTimer: number | null = null;
+
+    const clearSpring = () => {
+      if (springTimer !== null) {
+        window.clearTimeout(springTimer);
+        springTimer = null;
+      }
+      springSpaceId = null;
+    };
+
+    const cleanup = () => {
+      clearSpring();
+      delete document.documentElement.dataset.spaceDragging;
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onCancel, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+
+    const suppressNextClick = () => {
+      const stop = (ev: MouseEvent) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+      };
+      window.addEventListener("click", stop, true);
+      window.setTimeout(() => window.removeEventListener("click", stop, true), 0);
+    };
+
+    const hitTest = (x: number, y: number): Pick<SpaceDragState, "hoverSpaceId" | "hoverPane"> => {
+      const el = document.elementFromPoint(x, y) as HTMLElement | null;
+      const spaceEl = el?.closest<HTMLElement>("[data-space-drop]");
+      if (spaceEl?.dataset.spaceDrop) {
+        return { hoverSpaceId: spaceEl.dataset.spaceDrop, hoverPane: null };
+      }
+      const paneEl = el?.closest<HTMLElement>("[data-pane-drop]");
+      if (paneEl?.dataset.paneDrop && paneEl.dataset.spaceId && paneEl.dataset.tabId) {
+        const paneId = paneEl.dataset.paneDrop;
+        if (payload.kind === "pane" && payload.paneId === paneId) {
+          return { hoverSpaceId: null, hoverPane: null };
+        }
+        const edge = computeDropEdge(paneEl.getBoundingClientRect(), x, y);
+        return {
+          hoverSpaceId: null,
+          hoverPane: {
+            spaceId: paneEl.dataset.spaceId,
+            tabId: paneEl.dataset.tabId,
+            paneId,
+            edge,
+          },
+        };
+      }
+      return { hoverSpaceId: null, hoverPane: null };
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if (!active) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_THRESHOLD_PX) return;
+        active = true;
+        document.documentElement.dataset.spaceDragging = "true";
+      }
+      ev.preventDefault();
+      const target = hitTest(ev.clientX, ev.clientY);
+
+      if (target.hoverSpaceId) {
+        if (target.hoverSpaceId !== springSpaceId) {
+          clearSpring();
+          const targetId = target.hoverSpaceId;
+          springSpaceId = targetId;
+          springTimer = window.setTimeout(() => {
+            springTimer = null;
+            switchRef.current(targetId);
+          }, SPRING_LOAD_MS);
+        }
+      } else {
+        clearSpring();
+      }
+
+      latestState = { payload, x: ev.clientX, y: ev.clientY, ...target };
+      setDrag(latestState);
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      cleanup();
+      if (!active) return;
+      suppressNextClick();
+      const finalTarget = hitTest(ev.clientX, ev.clientY);
+      const currentSpaces = spacesRef.current;
+
+      if (finalTarget.hoverPane) {
+        const hp = finalTarget.hoverPane;
+        if (payload.kind === "section") {
+          currentSpaces.splitWithSection(hp.spaceId, hp.tabId, hp.paneId, payload.section, hp.edge);
+        } else {
+          currentSpaces.movePane(
+            payload.sourceSpaceId,
+            payload.sourceTabId,
+            payload.paneId,
+            hp.spaceId,
+            hp.tabId,
+            hp.paneId,
+            hp.edge
+          );
+        }
+      } else if (finalTarget.hoverSpaceId) {
+        const sid = finalTarget.hoverSpaceId;
+        switchRef.current(sid);
+        if (payload.kind === "section") {
+          currentSpaces.dropSectionOnSpace(sid, payload.section, "right");
+        } else {
+          currentSpaces.movePaneToSpace(payload.sourceSpaceId, payload.sourceTabId, payload.paneId, sid);
+        }
+      }
+
+      latestState = null;
+      setDrag(null);
+    };
+
+    const onCancel = () => {
+      cleanup();
+      latestState = null;
+      setDrag(null);
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        onCancel();
+      }
+    };
+
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onCancel, true);
+    window.addEventListener("keydown", onKeyDown, true);
+  }, []);
+
+  return { drag, beginDrag };
+}
+
+export type SpaceDragController = ReturnType<typeof useSpaceDrag>;
+
+/** Floating pill that follows the pointer while dragging a tab or pane into a Space. */
+export function SpaceDragGhost({ drag }: { drag: SpaceDragState | null }) {
+  if (!drag) return null;
+  return (
+    <div
+      className="space-drag-ghost"
+      style={{ transform: `translate3d(${drag.x + 14}px, ${drag.y + 14}px, 0)` }}
+      aria-hidden="true"
+    >
+      <Icon name={drag.payload.icon} size={13} />
+      <span>{drag.payload.label}</span>
+    </div>
+  );
+}
+
 /** Sidebar list of spaces: single-line folder rows, staying expanded whenever an agent is present. */
 export function SidebarSpaces(props: {
   spaces: SpacesState;
   inTerminal?: boolean;
+  hoverSpaceId?: string | null;
+  dragging?: boolean;
   onOpen: (id: string) => void;
 }) {
   const { spaces } = props;
@@ -310,6 +623,7 @@ export function SidebarSpaces(props: {
           const s = spaces.status[cwd];
           const selected = space.id === spaces.active?.id;
           const current = Boolean(props.inTerminal && selected);
+          const dropHover = props.hoverSpaceId === space.id;
           const agents = [...spaces.agentsOf(space)].sort(
             (a, b) => STATUS[a.session.status].rank - STATUS[b.session.status].rank
           );
@@ -319,9 +633,12 @@ export function SidebarSpaces(props: {
             <div key={space.id} className="space-group">
               <div
                 className="nav-item space-item"
+                data-space-drop={space.id}
                 data-current={current || undefined}
                 data-selected-space={(!current && selected) || undefined}
                 data-attention={waiting || undefined}
+                data-drop-hover={dropHover || undefined}
+                data-drop-ready={props.dragging || undefined}
               >
                 <button
                   type="button"
@@ -387,13 +704,28 @@ export function SidebarSpaces(props: {
   );
 }
 
+const EDGE_LABEL: Record<DropEdge, string> = {
+  left: "Split left",
+  right: "Split right",
+  top: "Split top",
+  bottom: "Split bottom",
+};
+
 /**
- * Every space's terminal tabs. All stay mounted (hidden when not shown) so shells
- * survive switching tabs, spaces and views. Panes are a flat keyed list placed
- * by percent, so splitting never remounts (and kills) an existing shell.
+ * Every space's tabs. Terminal leaves stay mounted (hidden when not shown) so shells
+ * survive switching tabs, spaces, and views. Embedded view leaves only render while their
+ * tab is visible, sharing live app state without duplicate listeners.
  */
-export function TerminalStages(props: { spaces: SpacesState; shown: boolean }) {
-  const { spaces } = props;
+export function TerminalStages(props: {
+  spaces: SpacesState;
+  shown: boolean;
+  drag: SpaceDragState | null;
+  onStartPaneDrag: (payload: DragPayload, e: React.PointerEvent) => void;
+  sectionMeta: (section: SpaceViewSection) => SectionMeta;
+  renderView: (section: SpaceViewSection) => React.ReactNode;
+  onPopOutSection: (section: SpaceViewSection) => void;
+}) {
+  const { spaces, drag } = props;
   return (
     <>
       {spaces.list.flatMap((space) =>
@@ -402,23 +734,88 @@ export function TerminalStages(props: { spaces: SpacesState; shown: boolean }) {
           const panes = layoutPanes(tab.root).sort(([a], [b]) => a.pane.localeCompare(b.pane));
           return (
             <main key={tab.id} className="main-stage term-stage" hidden={!visible}>
-              {panes.map(([leaf, r]) => (
-                <div
-                  key={leaf.pane}
-                  className="term-slot"
-                  style={{ left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%` }}
-                >
-                  <TerminalView
-                    cwd={leaf.cwd}
-                    run={leaf.run}
-                    focused={visible && tab.focused === leaf.pane}
-                    onFocus={() => spaces.focusPane(space.id, tab.id, leaf.pane)}
-                    onInfo={(info) => spaces.reportInfo(leaf.pane, info)}
-                    onSplit={(dir) => spaces.split(space.id, tab.id, leaf.pane, dir)}
-                    onClose={() => spaces.closePane(space.id, tab.id, leaf.pane)}
-                  />
-                </div>
-              ))}
+              {panes.map(([leaf, r]) => {
+                const isDropTarget =
+                  drag?.hoverPane?.spaceId === space.id &&
+                  drag.hoverPane.tabId === tab.id &&
+                  drag.hoverPane.paneId === leaf.pane;
+                const dropEdge = isDropTarget ? drag!.hoverPane!.edge : null;
+
+                return (
+                  <div
+                    key={leaf.pane}
+                    className="term-slot"
+                    style={{ left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%` }}
+                  >
+                    {isViewLeaf(leaf) ? (
+                      <SpaceViewPane
+                        section={leaf.section}
+                        meta={props.sectionMeta(leaf.section)}
+                        focused={visible && tab.focused === leaf.pane}
+                        visible={visible}
+                        onFocus={() => spaces.focusPane(space.id, tab.id, leaf.pane)}
+                        onPopOut={() => props.onPopOutSection(leaf.section)}
+                        onClose={() => spaces.closePane(space.id, tab.id, leaf.pane)}
+                        onHeaderPointerDown={(e) => {
+                          const meta = props.sectionMeta(leaf.section);
+                          props.onStartPaneDrag(
+                            {
+                              kind: "pane",
+                              sourceSpaceId: space.id,
+                              sourceTabId: tab.id,
+                              paneId: leaf.pane,
+                              label: meta.label,
+                              icon: meta.icon,
+                            },
+                            e
+                          );
+                        }}
+                      >
+                        {visible ? props.renderView(leaf.section) : null}
+                      </SpaceViewPane>
+                    ) : (
+                      <TerminalView
+                        cwd={leaf.cwd}
+                        run={leaf.run}
+                        focused={visible && tab.focused === leaf.pane}
+                        onFocus={() => spaces.focusPane(space.id, tab.id, leaf.pane)}
+                        onInfo={(info) => spaces.reportInfo(leaf.pane, info)}
+                        onSplit={(dir) => spaces.split(space.id, tab.id, leaf.pane, dir)}
+                        onClose={() => spaces.closePane(space.id, tab.id, leaf.pane)}
+                        onHeaderPointerDown={(e) =>
+                          props.onStartPaneDrag(
+                            {
+                              kind: "pane",
+                              sourceSpaceId: space.id,
+                              sourceTabId: tab.id,
+                              paneId: leaf.pane,
+                              label: spaceName(leaf.cwd),
+                              icon: "terminal",
+                            },
+                            e
+                          )
+                        }
+                      />
+                    )}
+                    {drag && visible && (
+                      <div
+                        className="space-drop-layer"
+                        data-pane-drop={leaf.pane}
+                        data-space-id={space.id}
+                        data-tab-id={tab.id}
+                      >
+                        {dropEdge && (
+                          <div className="space-drop-preview" data-edge={dropEdge}>
+                            <span>
+                              {EDGE_LABEL[dropEdge]} · {drag.payload.label}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
               {layoutSplits(tab.root).map(([path, split, r]) => (
                 <PaneDivider
                   key={path}
@@ -432,6 +829,61 @@ export function TerminalStages(props: { spaces: SpacesState; shown: boolean }) {
         })
       )}
     </>
+  );
+}
+
+function SpaceViewPane(props: {
+  section: SpaceViewSection;
+  meta: SectionMeta;
+  focused: boolean;
+  visible: boolean;
+  onFocus: () => void;
+  onPopOut: () => void;
+  onClose: () => void;
+  onHeaderPointerDown: (e: React.PointerEvent) => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="term-pane space-view-pane" data-focused={props.focused || undefined} onMouseDown={props.onFocus}>
+      <div
+        className="term-pane-head"
+        data-draggable="true"
+        onPointerDown={(e) => {
+          if ((e.target as HTMLElement).closest("button")) return;
+          props.onHeaderPointerDown(e);
+        }}
+      >
+        <span className="pane-drag-grip" aria-hidden="true" title="Drag to rearrange pane">
+          ⋮⋮
+        </span>
+        <span className="term-pane-glyph" aria-hidden="true">
+          <Icon name={props.meta.icon} size={12} />
+        </span>
+        <span className="term-pane-cmd">{props.meta.label}</span>
+        <span className="term-pane-cwd" />
+        <span className="term-pane-tools">
+          <button
+            type="button"
+            className="refresh-btn"
+            title={`Open ${props.meta.label} full screen`}
+            aria-label={`Open ${props.meta.label} full screen`}
+            onClick={props.onPopOut}
+          >
+            ↗
+          </button>
+          <button
+            type="button"
+            className="refresh-btn"
+            title={`Close ${props.meta.label} pane`}
+            aria-label={`Close ${props.meta.label} pane`}
+            onClick={props.onClose}
+          >
+            ×
+          </button>
+        </span>
+      </div>
+      <div className="space-view-body">{props.children}</div>
+    </div>
   );
 }
 
@@ -483,7 +935,7 @@ function PaneDivider(props: { split: PaneSplit; box: Rect; onResize: (ratio: num
       style={at}
       role="separator"
       tabIndex={0}
-      aria-label="Resize terminals"
+      aria-label="Resize panes"
       aria-orientation={row ? "vertical" : "horizontal"}
       aria-valuemin={Math.round(MIN_RATIO * 100)}
       aria-valuemax={Math.round((1 - MIN_RATIO) * 100)}

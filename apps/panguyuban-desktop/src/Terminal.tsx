@@ -24,6 +24,7 @@ export function TerminalView(props: {
   onInfo: (info: TermInfo) => void;
   onSplit: (dir: "row" | "col") => void;
   onClose: () => void;
+  onHeaderPointerDown?: (e: React.PointerEvent) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -150,7 +151,19 @@ export function TerminalView(props: {
 
   return (
     <div className="term-pane" data-focused={props.focused || undefined} onMouseDown={props.onFocus}>
-      <div className="term-pane-head">
+      <div
+        className="term-pane-head"
+        data-draggable={props.onHeaderPointerDown ? "true" : undefined}
+        onPointerDown={(e) => {
+          if ((e.target as HTMLElement).closest("button")) return;
+          props.onHeaderPointerDown?.(e);
+        }}
+      >
+        {props.onHeaderPointerDown && (
+          <span className="pane-drag-grip" aria-hidden="true" title="Drag to rearrange pane">
+            ⋮⋮
+          </span>
+        )}
         <span className="term-pane-glyph" aria-hidden="true">
           ›_
         </span>

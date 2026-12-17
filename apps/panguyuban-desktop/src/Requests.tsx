@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { pickLocalPath } from "./api";
+import { ReqResizer, VarInput, VarTextarea } from "./RequestsControls";
 import {
   buildCurlCommand,
+  buildVariableMap,
   extractPathParamNames,
   prepareOutgoingRequest,
   previewResolvedUrl,
   resolveEffectiveAuth,
+  type VarMap,
 } from "./requests_logic";
 import { RequestsEnvsModal } from "./RequestsEnvsModal";
 import { CodeView, RequestsResponse } from "./RequestsResponse";
@@ -78,7 +81,31 @@ export function RequestsView({ requests }: { requests: Requests }) {
 
   const colFileInput = useRef<HTMLInputElement>(null);
   const envFileInput = useRef<HTMLInputElement>(null);
+  const importWrapRef = useRef<HTMLDivElement>(null);
   const sidebarFilterRef = useRef<HTMLInputElement>(null);
+  const panesRef = useRef<HTMLDivElement>(null);
+
+  const sidebarWidth = meta.sidebarWidth ?? 268;
+  const splitRatio = meta.splitLayout === "horizontal" ? (meta.splitRatioH ?? 50) : (meta.splitRatioV ?? 50);
+  const examplesListWidth = meta.examplesListWidth ?? 200;
+
+  useEffect(() => {
+    if (!showImportMenu) return;
+    function onPointerDown(e: MouseEvent) {
+      if (importWrapRef.current && !importWrapRef.current.contains(e.target as Node)) {
+        setShowImportMenu(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setShowImportMenu(false);
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showImportMenu]);
 
   const folderTargets = useMemo(() => collectFolderTargets(workspace), [workspace]);
 
@@ -110,6 +137,11 @@ export function RequestsView({ requests }: { requests: Requests }) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [currentTab, folderTargets, meta.sidebarCollapsed, requests]);
+
+  const varMap = useMemo<VarMap>(
+    () => buildVariableMap(activeEnv, currentContext.collection?.variables ?? [], envsDoc.globals),
+    [activeEnv, currentContext.collection, envsDoc.globals]
+  );
 
   const effectiveAuth = useMemo(() => {
     if (!draft) return { auth: { type: "none" as const }, inheritedFrom: null };
@@ -256,8 +288,16 @@ export function RequestsView({ requests }: { requests: Requests }) {
         <span className="tabbar-spacer" />
 
         {importError && (
-          <span className="req-error req-topbar-err" role="alert">
-            {importError}
+          <span className="req-error req-topbar-err" role="alert" title={importError}>
+            <span className="req-topbar-err-text">{importError}</span>
+            <button
+              type="button"
+              className="req-icon-btn"
+              aria-label="Dismiss import error"
+              onClick={() => setImportError(null)}
+            >
+              ×
+            </button>
           </span>
         )}
         {requests.notice && <span className="req-notice">{requests.notice}</span>}
@@ -313,19 +353,22 @@ export function RequestsView({ requests }: { requests: Requests }) {
           </button>
         </div>
 
-        <div className="req-import-wrap">
+        <div className="req-import-wrap" ref={importWrapRef}>
           <button
             type="button"
             className="tab-add tab-toggle"
+            aria-expanded={showImportMenu}
+            aria-haspopup="menu"
             onClick={() => setShowImportMenu((v) => !v)}
           >
             <span aria-hidden="true">⇣</span>
             Import
           </button>
           {showImportMenu && (
-            <div className="req-dropdown" onMouseLeave={() => setShowImportMenu(false)}>
+            <div className="req-dropdown" role="menu">
               <button
                 type="button"
+                role="menuitem"
                 onClick={() => {
                   setShowImportMenu(false);
                   colFileInput.current?.click();
@@ -335,6 +378,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
               </button>
               <button
                 type="button"
+                role="menuitem"
                 onClick={() => {
                   setShowImportMenu(false);
                   envFileInput.current?.click();
@@ -352,14 +396,19 @@ export function RequestsView({ requests }: { requests: Requests }) {
           accept=".json,application/json"
           hidden
           onChange={async (e) => {
-            const file = e.target.files?.[0];
-            e.target.value = "";
-            if (!file) return;
+            const input = e.currentTarget;
+            const file = input.files?.[0];
+            if (!file) {
+              input.value = "";
+              return;
+            }
             try {
-              await requests.importPostmanCollectionText(await file.text());
               setImportError(null);
+              await requests.importPostmanCollectionText(await file.text());
             } catch (err) {
               setImportError(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
+            } finally {
+              input.value = "";
             }
           }}
         />
@@ -369,14 +418,19 @@ export function RequestsView({ requests }: { requests: Requests }) {
           accept=".json,application/json"
           hidden
           onChange={async (e) => {
-            const file = e.target.files?.[0];
-            e.target.value = "";
-            if (!file) return;
+            const input = e.currentTarget;
+            const file = input.files?.[0];
+            if (!file) {
+              input.value = "";
+              return;
+            }
             try {
-              await requests.importPostmanEnvironmentText(await file.text());
               setImportError(null);
+              await requests.importPostmanEnvironmentText(await file.text());
             } catch (err) {
               setImportError(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
+            } finally {
+              input.value = "";
             }
           }}
         />
@@ -384,7 +438,18 @@ export function RequestsView({ requests }: { requests: Requests }) {
 
       <main className="main-stage main-stage--single req-workbench">
         {!meta.sidebarCollapsed && (
-          <RequestsSidebar requests={requests} filterInputRef={sidebarFilterRef} />
+          <>
+            <RequestsSidebar requests={requests} filterInputRef={sidebarFilterRef} width={sidebarWidth} />
+            <ReqResizer
+              orientation="vertical"
+              label="Resize collections sidebar"
+              value={sidebarWidth}
+              min={180}
+              max={520}
+              defaultValue={268}
+              onChange={(w) => requests.updateLayout({ sidebarWidth: w })}
+            />
+          </>
         )}
 
         <section className="req-stage" data-split={meta.splitLayout} aria-label="HTTP request">
@@ -417,9 +482,10 @@ export function RequestsView({ requests }: { requests: Requests }) {
             </div>
           )}
 
-          <div className="req-panes" data-split={meta.splitLayout}>
+          <div className="req-panes" ref={panesRef} data-split={meta.splitLayout}>
             <form
               className="req-request"
+              style={{ flexBasis: `${splitRatio}%` }}
               onSubmit={(e) => {
                 e.preventDefault();
                 if (pending) requests.cancelCurrent();
@@ -444,7 +510,11 @@ export function RequestsView({ requests }: { requests: Requests }) {
                       <option key={m}>{m}</option>
                     ))}
                   </select>
-                  <input
+                  <VarInput
+                    vars={varMap}
+                    highlightPathParams
+                    pathParams={draft.pathParams}
+                    wrapClassName="req-url-var"
                     aria-label="URL"
                     placeholder="https://{{baseUrl}}/v1/endpoint"
                     spellCheck={false}
@@ -537,6 +607,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
                         title="Path Variables (:param)"
                         noun="Variable"
                         rows={mergedPathParams}
+                        vars={varMap}
                         onChange={(pathParams) => requests.updateCurrentDraft({ pathParams })}
                       />
                     )}
@@ -544,6 +615,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
                       title="Query Parameters"
                       noun="Parameter"
                       rows={draft.params}
+                      vars={varMap}
                       onChange={(params) => requests.updateCurrentDraft({ params })}
                     />
                   </>
@@ -561,6 +633,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
                     <AuthFields
                       auth={draft.auth}
                       allowInherit={true}
+                      vars={varMap}
                       onChange={(auth) => requests.updateCurrentDraft({ auth })}
                     />
                   </div>
@@ -571,6 +644,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
                     title="Headers"
                     noun="Header"
                     rows={draft.headers}
+                    vars={varMap}
                     onChange={(headers) => requests.updateCurrentDraft({ headers })}
                   />
                 )}
@@ -578,6 +652,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
                 {subTab === "body" && (
                   <BodyEditor
                     body={draft.body}
+                    vars={varMap}
                     onChange={(body) => requests.updateCurrentDraft({ body })}
                     onFormatJson={formatRawJson}
                   />
@@ -587,6 +662,8 @@ export function RequestsView({ requests }: { requests: Requests }) {
                   <ExamplesPanel
                     examples={draft.examples}
                     selected={selectedExample}
+                    listWidth={examplesListWidth}
+                    onResizeList={(w) => requests.updateLayout({ examplesListWidth: w })}
                     onSelect={setSelectedExampleId}
                     onCompare={(id) => setCompareExampleId(id)}
                     onDelete={(id) => requests.deleteExampleOnCurrent(id)}
@@ -631,6 +708,21 @@ export function RequestsView({ requests }: { requests: Requests }) {
                 )}
               </div>
             </form>
+
+            <ReqResizer
+              orientation={meta.splitLayout === "horizontal" ? "vertical" : "horizontal"}
+              label="Resize request and response panes"
+              value={splitRatio}
+              min={15}
+              max={85}
+              defaultValue={50}
+              containerRef={panesRef}
+              onChange={(next) =>
+                requests.updateLayout(
+                  meta.splitLayout === "horizontal" ? { splitRatioH: next } : { splitRatioV: next }
+                )
+              }
+            />
 
             <RequestsResponse
               key={currentTab.id}
@@ -787,14 +879,26 @@ export function RequestsView({ requests }: { requests: Requests }) {
               <button
                 type="button"
                 className="btn btn--danger"
-                onClick={() => requests.resolveImportCollision("replace")}
+                onClick={async () => {
+                  try {
+                    await requests.resolveImportCollision("replace");
+                  } catch (err) {
+                    setImportError(err instanceof Error ? err.message : String(err));
+                  }
+                }}
               >
                 Replace existing
               </button>
               <button
                 type="button"
                 className="btn btn--primary"
-                onClick={() => requests.resolveImportCollision("copy")}
+                onClick={async () => {
+                  try {
+                    await requests.resolveImportCollision("copy");
+                  } catch (err) {
+                    setImportError(err instanceof Error ? err.message : String(err));
+                  }
+                }}
               >
                 Import as copy
               </button>
@@ -842,9 +946,10 @@ function KeyValueEditor(props: {
   title: string;
   noun: string;
   rows: KeyValueRow[];
+  vars: VarMap;
   onChange: (rows: KeyValueRow[]) => void;
 }) {
-  const { rows, onChange } = props;
+  const { rows, vars, onChange } = props;
   const shown = [...rows, { key: "", value: "", enabled: true }];
   const set = (i: number, change: Partial<KeyValueRow>) =>
     onChange(
@@ -872,7 +977,9 @@ function KeyValueEditor(props: {
               disabled={blank}
               onChange={(e) => set(i, { enabled: e.target.checked })}
             />
-            <input
+            <VarInput
+              vars={vars}
+              wrapClassName="req-kv-var"
               className="req-cell"
               aria-label={`${props.noun} ${i + 1} name`}
               placeholder={`${props.noun} ${i + 1}`}
@@ -880,7 +987,9 @@ function KeyValueEditor(props: {
               value={row.key}
               onChange={(e) => set(i, { key: e.target.value })}
             />
-            <input
+            <VarInput
+              vars={vars}
+              wrapClassName="req-kv-var"
               className="req-cell"
               aria-label={`${props.noun} ${i + 1} value`}
               placeholder={`Value ${i + 1}`}
@@ -909,10 +1018,13 @@ function KeyValueEditor(props: {
 
 function BodyEditor(props: {
   body: BodyConfig;
+  vars: VarMap;
   onChange: (body: BodyConfig) => void;
   onFormatJson: () => void;
 }) {
-  const { body, onChange, onFormatJson } = props;
+  const { body, vars, onChange, onFormatJson } = props;
+  const gqlRef = useRef<HTMLDivElement>(null);
+  const [gqlRatio, setGqlRatio] = useState(50);
 
   function switchMode(mode: BodyConfig["mode"]) {
     if (mode === body.mode) return;
@@ -975,7 +1087,9 @@ function BodyEditor(props: {
       {body.mode === "none" && <p className="req-note">This request does not have a body.</p>}
 
       {body.mode === "raw" && (
-        <textarea
+        <VarTextarea
+          vars={vars}
+          syntax={body.language === "json" ? "json" : undefined}
           className="req-body"
           aria-label="Raw request body"
           spellCheck={false}
@@ -990,6 +1104,7 @@ function BodyEditor(props: {
           title="Form URL-Encoded Fields"
           noun="Field"
           rows={body.rows}
+          vars={vars}
           onChange={(rows) => onChange({ mode: "urlencoded", rows })}
         />
       )}
@@ -997,15 +1112,17 @@ function BodyEditor(props: {
       {body.mode === "formdata" && (
         <FormDataEditor
           rows={body.rows}
+          vars={vars}
           onChange={(rows) => onChange({ mode: "formdata", rows })}
         />
       )}
 
       {body.mode === "graphql" && (
-        <div className="req-gql-grid">
-          <div className="req-field">
+        <div className="req-gql-grid" ref={gqlRef}>
+          <div className="req-field req-gql-pane" style={{ flexBasis: `${gqlRatio}%` }}>
             <label>Query</label>
-            <textarea
+            <VarTextarea
+              vars={vars}
               className="req-body"
               spellCheck={false}
               placeholder="query { ... }"
@@ -1013,9 +1130,21 @@ function BodyEditor(props: {
               onChange={(e) => onChange({ ...body, query: e.target.value })}
             />
           </div>
-          <div className="req-field">
+          <ReqResizer
+            orientation="vertical"
+            label="Resize GraphQL query and variables"
+            value={gqlRatio}
+            min={20}
+            max={80}
+            defaultValue={50}
+            containerRef={gqlRef}
+            onChange={setGqlRatio}
+          />
+          <div className="req-field req-gql-pane req-gql-pane--grow">
             <label>Variables (JSON)</label>
-            <textarea
+            <VarTextarea
+              vars={vars}
+              syntax="json"
               className="req-body"
               spellCheck={false}
               placeholder='{"id": "{{userId}}"}'
@@ -1029,8 +1158,12 @@ function BodyEditor(props: {
   );
 }
 
-function FormDataEditor(props: { rows: FormDataRow[]; onChange: (rows: FormDataRow[]) => void }) {
-  const { rows, onChange } = props;
+function FormDataEditor(props: {
+  rows: FormDataRow[];
+  vars: VarMap;
+  onChange: (rows: FormDataRow[]) => void;
+}) {
+  const { rows, vars, onChange } = props;
   const shown: FormDataRow[] = [...rows, { key: "", value: "", kind: "text", enabled: true }];
   const set = (i: number, change: Partial<FormDataRow>) =>
     onChange(
@@ -1051,7 +1184,9 @@ function FormDataEditor(props: { rows: FormDataRow[]; onChange: (rows: FormDataR
               disabled={blank}
               onChange={(e) => set(i, { enabled: e.target.checked })}
             />
-            <input
+            <VarInput
+              vars={vars}
+              wrapClassName="req-kv-var"
               className="req-cell"
               placeholder={`Field ${i + 1}`}
               spellCheck={false}
@@ -1067,7 +1202,9 @@ function FormDataEditor(props: { rows: FormDataRow[]; onChange: (rows: FormDataR
               <option value="file">File</option>
             </select>
             <div className="req-formdata-val">
-              <input
+              <VarInput
+                vars={vars}
+                wrapClassName="req-formdata-var"
                 className="req-cell"
                 placeholder={row.kind === "file" ? "~/path/to/file.png or {{filePath}}" : "Value"}
                 spellCheck={false}
@@ -1108,6 +1245,8 @@ function FormDataEditor(props: { rows: FormDataRow[]; onChange: (rows: FormDataR
 function ExamplesPanel(props: {
   examples: SavedExample[];
   selected: SavedExample | null;
+  listWidth: number;
+  onResizeList: (width: number) => void;
   onSelect: (id: string) => void;
   onCompare: (id: string) => void;
   onDelete: (id: string) => void;
@@ -1125,7 +1264,7 @@ function ExamplesPanel(props: {
   const ex = props.selected ?? props.examples[0];
   let pretty = ex.body;
   try {
-    pretty = JSON.stringify(JSON.parse(ex.body), null, 2);
+    pretty = JSON.stringify(JSON.parse(ex.body.replace(/^\uFEFF/, "")), null, 2);
   } catch {
     /* non-JSON body */
   }
@@ -1133,7 +1272,7 @@ function ExamplesPanel(props: {
 
   return (
     <div className="req-examples-split">
-      <div className="req-examples-list">
+      <div className="req-examples-list" style={{ width: `${props.listWidth}px` }}>
         {props.examples.map((item) => (
           <button
             key={item.id}
@@ -1152,6 +1291,15 @@ function ExamplesPanel(props: {
           </button>
         ))}
       </div>
+      <ReqResizer
+        orientation="vertical"
+        label="Resize saved examples list"
+        value={props.listWidth}
+        min={140}
+        max={420}
+        defaultValue={200}
+        onChange={props.onResizeList}
+      />
       <div className="req-example-detail">
         <div className="req-section-head">
           <span>

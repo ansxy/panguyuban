@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
-import { maxId, parseSaved, resumeCommand, snapshot } from "./spaces_saved.ts";
+import {
+  computeDropEdge,
+  firstTerminalLeaf,
+  maxId,
+  moveLeafToEdge,
+  parseSaved,
+  resumeCommand,
+  snapshot,
+  splitLeafAtEdge,
+  viewSectionsIn,
+} from "./spaces_saved.ts";
 
 const ID = "0c22040c-b395-480d-82fc-52a63414c868";
 const agent = (harness, pgid, cwd = "/work/app") => ({ harness, session_id: ID, pgid, cwd });
@@ -35,8 +45,46 @@ assert.deepEqual(back, saved);
 assert.equal(maxId(back), 4);
 
 // Anything unreadable or malformed starts fresh.
-for (const bad of [null, "", "{", "[]", '{"spaces":[]}', '{"spaces":[{"id":"t1","tabs":[]}]}', '{"spaces":[{"id":"t1","tabs":[{"id":"t2","focused":"t3","root":{"dir":"row","a":{"pane":"t3","cwd":"~"}}}]}]}']) {
+for (const bad of [
+  null,
+  "",
+  "{",
+  "[]",
+  '{"spaces":[]}',
+  '{"spaces":[{"id":"t1","tabs":[]}]}',
+  '{"spaces":[{"id":"t1","tabs":[{"id":"t2","focused":"t3","root":{"dir":"row","a":{"pane":"t3","cwd":"~"}}}]}]}',
+  '{"spaces":[{"id":"t1","tabs":[{"id":"t2","focused":"t3","root":{"pane":"t3","kind":"view","section":"settings"}}]}]}',
+]) {
   assert.equal(parseSaved(bad), null, `should reject ${bad}`);
 }
+
+// View panes persist alongside terminals and round-trip cleanly.
+const mixed = splitLeafAtEdge({ pane: "t3", cwd: "~/app" }, "t3", { pane: "t5", kind: "view", section: "requests" }, "right");
+const mixedSaved = snapshot([space(mixed)], "t1", { cwd: { t3: "~/app" }, group: { t3: 700 } }, []);
+assert.deepEqual(mixedSaved.spaces[0].tabs[0].root, {
+  dir: "row",
+  a: { pane: "t3", cwd: "~/app" },
+  b: { pane: "t5", kind: "view", section: "requests" },
+});
+assert.deepEqual(parseSaved(JSON.stringify(mixedSaved)), mixedSaved);
+assert.equal(maxId(mixedSaved), 5);
+assert.deepEqual(viewSectionsIn(mixed), ["requests"]);
+assert.equal(firstTerminalLeaf(mixed)?.pane, "t3");
+
+// Moving a pane preserves its pane id (keeping live terminal shells intact) and collapses its old split.
+const moved = moveLeafToEdge(mixed, "t3", "t5", "bottom");
+assert.deepEqual(moved, {
+  dir: "col",
+  a: { pane: "t5", kind: "view", section: "requests" },
+  b: { pane: "t3", cwd: "~/app" },
+});
+assert.deepEqual(moveLeafToEdge(mixed, "t3", "t3", "left"), mixed);
+
+// Drop edge picks the closest normalized edge of a pane box.
+const box = { left: 100, top: 50, width: 400, height: 200 };
+assert.equal(computeDropEdge(box, 120, 150), "left");
+assert.equal(computeDropEdge(box, 480, 150), "right");
+assert.equal(computeDropEdge(box, 300, 60), "top");
+assert.equal(computeDropEdge(box, 300, 240), "bottom");
 
 console.log("spaces_saved: ok");

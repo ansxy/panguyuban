@@ -1,4 +1,5 @@
 import React, { useRef, useState } from "react";
+import { ReqResizer } from "./RequestsControls";
 import type { EnvColor, EnvironmentConfig, EnvironmentsDoc, EnvVariable } from "./requests_types";
 
 const ENV_COLORS: { id: EnvColor; label: string }[] = [
@@ -22,6 +23,7 @@ export function RequestsEnvsModal({ doc, providerName, onSave, onImportPostmanEn
   const [selected, setSelected] = useState<string>(() => doc.activeId ?? doc.environments[0]?.id ?? "globals");
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
   const [importErr, setImportErr] = useState<string | null>(null);
+  const [railWidth, setRailWidth] = useState(200);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const selectedEnv: EnvironmentConfig | null =
@@ -90,15 +92,20 @@ export function RequestsEnvsModal({ doc, providerName, onSave, onImportPostmanEn
               accept=".json,application/json"
               hidden
               onChange={async (e) => {
-                const file = e.target.files?.[0];
-                e.target.value = "";
-                if (!file) return;
+                const input = e.currentTarget;
+                const file = input.files?.[0];
+                if (!file) {
+                  input.value = "";
+                  return;
+                }
                 try {
                   await onImportPostmanEnv(await file.text());
                   setImportErr(null);
                   onClose();
                 } catch (err) {
                   setImportErr(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
+                } finally {
+                  input.value = "";
                 }
               }}
             />
@@ -115,7 +122,7 @@ export function RequestsEnvsModal({ doc, providerName, onSave, onImportPostmanEn
         )}
 
         <div className="req-envs-layout">
-          <div className="req-envs-rail">
+          <div className="req-envs-rail" style={{ width: `${railWidth}px` }}>
             <button
               type="button"
               className="req-envs-item"
@@ -147,6 +154,16 @@ export function RequestsEnvsModal({ doc, providerName, onSave, onImportPostmanEn
               + New environment
             </button>
           </div>
+
+          <ReqResizer
+            orientation="vertical"
+            label="Resize environments list"
+            value={railWidth}
+            min={140}
+            max={360}
+            defaultValue={200}
+            onChange={setRailWidth}
+          />
 
           <div className="req-envs-editor">
             {selected === "globals" ? (

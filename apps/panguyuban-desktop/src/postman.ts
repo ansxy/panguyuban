@@ -180,7 +180,7 @@ function parseKvRows(pairs: PmPair[] | undefined): KeyValueRow[] {
     const row: KeyValueRow = {
       key: String(p.key),
       value: p.value !== undefined && p.value !== null ? String(p.value) : "",
-      enabled: !p.disabled,
+      enabled: p.enabled !== false && !p.disabled,
     };
     const desc = readText(p.description);
     if (desc) row.description = desc;
@@ -291,7 +291,7 @@ function parseRequestItem(item: PmItem): ImportedRequestPayload {
     rawUrl = buildUrlFromParts(req.url);
     if (Array.isArray(req.url.query) && req.url.query.length > 0) {
       params = parseKvRows(req.url.query);
-      rawUrl = stripQuerySuffix(rawUrl);
+      if (params.length > 0) rawUrl = stripQuerySuffix(rawUrl);
     }
     if (Array.isArray(req.url.variable) && req.url.variable.length > 0) {
       pathParams = parseKvRows(req.url.variable);
@@ -363,9 +363,14 @@ function walkItems(items: PmItem[]): {
   return { folders, requests, order };
 }
 
+function parseJsonInput(text: string): unknown {
+  return JSON.parse(text.replace(/^\uFEFF/, ""));
+}
+
 /** Parses a Postman Collection v2.1/v2.0 JSON into a nested git-folder payload. */
 export function parsePostmanCollection(text: string): ImportedCollectionPayload {
-  const json = JSON.parse(text) as PmCollection;
+  const raw = parseJsonInput(text) as (PmCollection & { collection?: PmCollection }) | null;
+  const json = raw && typeof raw === "object" && raw.collection && typeof raw.collection === "object" ? raw.collection : raw;
   if (!json || !Array.isArray(json.item)) {
     throw new Error("Not a Postman collection: no item list");
   }
@@ -396,7 +401,13 @@ const PROD_NAME_RE = /\b(prod|production|live)\b/i;
 
 /** Parses a Postman Environment (.postman_environment.json) into a local EnvironmentConfig. */
 export function parsePostmanEnvironment(text: string): EnvironmentConfig {
-  const json = JSON.parse(text) as { name?: string; values?: PmPair[] };
+  const raw = parseJsonInput(text) as
+    | { name?: string; values?: PmPair[]; environment?: { name?: string; values?: PmPair[] } }
+    | null;
+  const json =
+    raw && typeof raw === "object" && raw.environment && typeof raw.environment === "object"
+      ? raw.environment
+      : raw;
   if (!json || typeof json.name !== "string" || !Array.isArray(json.values)) {
     throw new Error("Not a Postman environment: expected 'name' and 'values' list");
   }

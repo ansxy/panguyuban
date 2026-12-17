@@ -28,6 +28,278 @@ export interface SubstitutionResult {
   usedSecrets: string[];
 }
 
+export interface VarToken {
+  kind: "text" | "var" | "pathParam";
+  text: string;
+  name?: string;
+  status?: "resolved" | "unresolved";
+  secret?: boolean;
+  source?: "env" | "collection" | "global";
+  value?: string;
+}
+
+export type JsonTokenKind = "key" | "string" | "number" | "boolean" | "null" | "punct" | "plain";
+
+export interface JsonToken {
+  kind: JsonTokenKind;
+  text: string;
+}
+
+/** Cap syntax highlighting on huge payloads so 2 MB responses stay instant. */
+export const MAX_JSON_HIGHLIGHT_CHARS = 200_000;
+
+/** Heuristic check for whether a body should be rendered with JSON syntax colors. */
+export function isLikelyJson(text: string, contentType?: string | null): boolean {
+  if (!text || text.length > MAX_JSON_HIGHLIGHT_CHARS) return false;
+  if (contentType && /\bjson\b|\+json\b/i.test(contentType)) return true;
+  const trimmed = text.replace(/^\uFEFF/, "").trimStart();
+  if (!trimmed) return false;
+  const first = trimmed[0];
+  if (first !== "{" && first !== "[") return false;
+  try {
+    JSON.parse(trimmed);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const JSON_NUM_RE = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+const JSON_VAR_RE = /\{\{\s*[\w.-]+\s*\}\}/y;
+
+function isWordChar(ch: string | undefined): boolean {
+  return ch !== undefined && /[\w$]/.test(ch);
+}
+
+/**
+ * Lossless JSON lexer for syntax highlighting (concatenated `.text` always equals `input`).
+ * Leaves `{{var}}` templates intact as `plain` tokens so callers can overlay variable pills.
+ */
+export function tokenizeJson(input: string): JsonToken[] {
+  if (!input) return [];
+  const tokens: JsonToken[] = [];
+  const n = input.length;
+  let i = 0;
+
+  const push = (kind: JsonTokenKind, text: string) => {
+    if (!text) return;
+    const prev = tokens[tokens.length - 1];
+    if (kind === "plain" && prev && prev.kind === "plain") {
+      prev.text += text;
+    } else {
+      tokens.push({ kind, text });
+    }
+  };
+
+  while (i < n) {
+    const ch = input[i];
+
+    // Preserve {{var}} templates intact outside strings so VarTextarea can highlight them.
+    if (ch === "{" && input[i + 1] === "{") {
+      JSON_VAR_RE.lastIndex = i;
+      const m = JSON_VAR_RE.exec(input);
+      if (m) {
+        push("plain", m[0]);
+        i += m[0].length;
+        continue;
+      }
+    }
+
+    // Quoted string (classified as object "key" if followed by optional whitespace and ':').
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < n) {
+        const c = input[j];
+        if (c === "\\") {
+          j += j + 1 < n ? 2 : 1;
+        } else if (c === '"') {
+          j++;
+          break;
+        } else if (c === "\n" || c === "\r") {
+          break;
+        } else {
+          j++;
+        }
+      }
+      let k = j;
+      while (k < n && (input[k] === " " || input[k] === "\t" || input[k] === "\r" || input[k] === "\n")) {
+        k++;
+      }
+      const isKey = j > i + 1 && input[j - 1] === '"' && input[k] === ":";
+      push(isKey ? "key" : "string", input.slice(i, j));
+      i = j;
+      continue;
+    }
+
+    // Structural punctuation
+    if (ch === "{" || ch === "}" || ch === "[" || ch === "]" || ch === ":" || ch === ",") {
+      push("punct", ch);
+      i++;
+      continue;
+    }
+
+    // Numbers (must not start/end inside an identifier)
+    if (ch === "-" || (ch >= "0" && ch <= "9")) {
+      const prevCh = i > 0 ? input[i - 1] : undefined;
+      if (!isWordChar(prevCh)) {
+        JSON_NUM_RE.lastIndex = i;
+        const m = JSON_NUM_RE.exec(input);
+        if (m && !isWordChar(input[i + m[0].length])) {
+          push("number", m[0]);
+          i += m[0].length;
+          continue;
+        }
+      }
+    }
+
+    // Booleans and null (whole-word only)
+    if ((ch === "t" || ch === "f" || ch === "n") && !isWordChar(i > 0 ? input[i - 1] : undefined)) {
+      if (input.startsWith("true", i) && !isWordChar(input[i + 4])) {
+        push("boolean", "true");
+        i += 4;
+        continue;
+      }
+      if (input.startsWith("false", i) && !isWordChar(input[i + 5])) {
+        push("boolean", "false");
+        i += 5;
+        continue;
+      }
+      if (input.startsWith("null", i) && !isWordChar(input[i + 4])) {
+        push("null", "null");
+        i += 4;
+        continue;
+      }
+    }
+
+    // Plain whitespace or unrecognized text
+    push("plain", ch);
+    i++;
+  }
+
+  return tokens;
+}
+
+const VAR_TOKEN_RE = /\{\{\s*([\w.-]+)\s*\}\}/g;
+
+/** Fast check for whether an input string contains highlightable `{{var}}` or `:pathParam` tokens. */
+export function hasVariableTokens(input: string, highlightPathParams = false): boolean {
+  if (!input) return false;
+  if (/\{\{\s*[\w.-]+\s*\}\}/.test(input)) return true;
+  if (highlightPathParams && extractPathParamNames(input).length > 0) return true;
+  return false;
+}
+
+/** Splits input into lossless tokens (concatenated `.text` always equals `input`) for inline variable highlighting. */
+export function tokenizeVariables(
+  input: string,
+  vars: VarMap,
+  options?: { highlightPathParams?: boolean; pathParams?: KeyValueRow[] }
+): VarToken[] {
+  if (!input) return [];
+
+  const tokens: VarToken[] = [];
+  let lastIdx = 0;
+  VAR_TOKEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = VAR_TOKEN_RE.exec(input)) !== null) {
+    if (match.index > lastIdx) {
+      tokens.push({ kind: "text", text: input.slice(lastIdx, match.index) });
+    }
+    const name = match[1];
+    const entry = vars.get(name);
+    tokens.push({
+      kind: "var",
+      text: match[0],
+      name,
+      status: entry ? "resolved" : "unresolved",
+      ...(entry ? { secret: entry.secret, source: entry.source, value: entry.value } : {}),
+    });
+    lastIdx = match.index + match[0].length;
+  }
+  if (lastIdx < input.length) {
+    tokens.push({ kind: "text", text: input.slice(lastIdx) });
+  }
+
+  if (!options?.highlightPathParams) return tokens;
+
+  const { prefix, pathPart } = splitAuthorityAndPath(input);
+  if (!pathPart) return tokens;
+  const pathStart = prefix.length;
+  const pathEnd = pathStart + pathPart.length;
+
+  const pathValues = new Map<string, string>();
+  for (const row of options.pathParams ?? []) {
+    if (row.enabled && row.key.trim() !== "" && row.value !== "") {
+      pathValues.set(row.key.trim(), row.value);
+    }
+  }
+
+  const out: VarToken[] = [];
+  let cursor = 0;
+  for (const tok of tokens) {
+    const tokStart = cursor;
+    const tokEnd = cursor + tok.text.length;
+    cursor = tokEnd;
+
+    if (tok.kind !== "text" || tokEnd <= pathStart || tokStart >= pathEnd) {
+      out.push(tok);
+      continue;
+    }
+
+    const sliceStart = Math.max(0, pathStart - tokStart);
+    const sliceEnd = Math.min(tok.text.length, pathEnd - tokStart);
+    const re = /:([A-Za-z_][\w-]*)/g;
+    re.lastIndex = sliceStart;
+    let pos = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(tok.text)) !== null) {
+      if (m.index >= sliceEnd) break;
+      const absIdx = tokStart + m.index;
+      if (absIdx !== pathStart && input[absIdx - 1] !== "/") continue;
+      if (m.index > pos) {
+        out.push({ kind: "text", text: tok.text.slice(pos, m.index) });
+      }
+      const name = m[1];
+      const val = pathValues.get(name);
+      out.push({
+        kind: "pathParam",
+        text: m[0],
+        name,
+        status: val !== undefined ? "resolved" : "unresolved",
+        ...(val !== undefined ? { value: val } : {}),
+      });
+      pos = m.index + m[0].length;
+    }
+    if (pos < tok.text.length) {
+      out.push({ kind: "text", text: tok.text.slice(pos) });
+    }
+  }
+  return out;
+}
+
+/** Builds a concise tooltip summarizing resolved/unresolved variables in a field (secrets masked). */
+export function formatVariableTooltip(tokens: VarToken[]): string | undefined {
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const t of tokens) {
+    if (t.kind === "text" || !t.name) continue;
+    const key = `${t.kind}:${t.name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (t.kind === "var") {
+      if (t.status === "resolved") {
+        const display = t.secret ? "••• (secret)" : t.value ?? "";
+        lines.push(`{{${t.name}}} = ${display} (${t.source})`);
+      } else {
+        lines.push(`{{${t.name}}} — unresolved variable`);
+      }
+    } else {
+      lines.push(t.status === "resolved" ? `:${t.name} = ${t.value}` : `:${t.name} — unset path variable`);
+    }
+  }
+  return lines.length > 0 ? lines.join("\n") : undefined;
+}
+
 export interface PreparedRequest {
   method: string;
   url: string;

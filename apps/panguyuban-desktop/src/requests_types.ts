@@ -191,6 +191,10 @@ export interface RequestsMeta {
   sidebarCollapsed: boolean;
   collapsedIds: string[];
   splitLayout: "vertical" | "horizontal";
+  sidebarWidth?: number;
+  splitRatioV?: number;
+  splitRatioH?: number;
+  examplesListWidth?: number;
 }
 
 export type MultipartPart =

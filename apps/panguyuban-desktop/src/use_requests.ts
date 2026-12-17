@@ -401,6 +401,13 @@ export function useRequests() {
     setMeta((m) => ({ ...m, splitLayout: m.splitLayout === "vertical" ? "horizontal" : "vertical" }));
   }, []);
 
+  const updateLayout = useCallback(
+    (patch: Partial<Pick<RequestsMeta, "sidebarWidth" | "splitRatioV" | "splitRatioH" | "examplesListWidth">>) => {
+      setMeta((m) => ({ ...m, ...patch }));
+    },
+    []
+  );
+
   const toggleCollapsedId = useCallback((id: string) => {
     setMeta((m) => {
       const set = new Set(m.collapsedIds);
@@ -1004,6 +1011,7 @@ export function useRequests() {
     reloadWorkspace,
     toggleSidebar,
     toggleSplitLayout,
+    updateLayout,
     toggleCollapsedId,
     envProviderName: envStore.providerName(),
     envsDoc,

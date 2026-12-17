@@ -235,6 +235,32 @@ const structuredUrlCol = parsePostmanCollection(
 );
 assert.equal(structuredUrlCol.requests[0].item.url, "https://api.example.com:8443/v1/items/:id");
 
+// Wrapped Postman API envelopes + UTF-8 BOM + enabled:false on collection vars
+const wrappedCol = parsePostmanCollection(
+  "\uFEFF" +
+    JSON.stringify({
+      collection: {
+        info: { name: "Wrapped API" },
+        variable: [{ key: "offVar", value: "x", enabled: false }],
+        item: [],
+      },
+    })
+);
+assert.equal(wrappedCol.meta.name, "Wrapped API");
+assert.equal(wrappedCol.meta.variables[0].enabled, false);
+
+const wrappedEnv = parsePostmanEnvironment(
+  "\uFEFF" +
+    JSON.stringify({
+      environment: {
+        name: "Staging",
+        values: [{ key: "host", value: "stg.example.com", enabled: true }],
+      },
+    })
+);
+assert.equal(wrappedEnv.name, "Staging");
+assert.equal(wrappedEnv.variables[0].value, "stg.example.com");
+
 // Invalid inputs throw
 assert.throws(() => parsePostmanCollection("{}"), /No item list|no item list/i);
 assert.throws(() => parsePostmanEnvironment("{}"), /Not a Postman environment/i);

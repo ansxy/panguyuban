@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { openAgentFolder, pickLocalPath } from "./api";
-import { hasLiteralCredential, searchWorkspaceTree } from "./requests_logic";
+import { VarInput } from "./RequestsControls";
+import { buildVariableMap, hasLiteralCredential, searchWorkspaceTree, type VarMap } from "./requests_logic";
 import type {
   AuthConfig,
   CollectionMeta,
@@ -22,6 +23,7 @@ function basename(path: string): string {
 interface SidebarProps {
   requests: RequestsState;
   filterInputRef: React.RefObject<HTMLInputElement>;
+  width?: number;
 }
 
 type EditingTarget =
@@ -33,8 +35,8 @@ type CreatingTarget =
   | { kind: "folder"; parentRelPath: string; parentName: string }
   | { kind: "request"; parentRelPath: string; parentName: string };
 
-export function RequestsSidebar({ requests, filterInputRef }: SidebarProps) {
-  const { workspace, workspaceDir, meta, currentTab } = requests;
+export function RequestsSidebar({ requests, filterInputRef, width }: SidebarProps) {
+  const { workspace, workspaceDir, meta, currentTab, activeEnv, envsDoc } = requests;
   const [filter, setFilter] = useState("");
   const [selectedHitIdx, setSelectedHitIdx] = useState(0);
   const [showFolderSettings, setShowFolderSettings] = useState(false);
@@ -205,7 +207,11 @@ export function RequestsSidebar({ requests, filterInputRef }: SidebarProps) {
   }
 
   return (
-    <aside className="req-sidebar" aria-label="Collections">
+    <aside
+      className="req-sidebar"
+      aria-label="Collections"
+      style={width ? { width: `${width}px` } : undefined}
+    >
       <div className="req-sidebar-ws">
         <button
           type="button"
@@ -485,6 +491,11 @@ export function RequestsSidebar({ requests, filterInputRef }: SidebarProps) {
       {editingNode && (
         <NodeSettingsModal
           target={editingNode}
+          vars={buildVariableMap(
+            activeEnv,
+            editingNode.kind === "collection" ? editingNode.node.variables : [],
+            envsDoc.globals
+          )}
           onClose={() => setEditingNode(null)}
           onSaveCollection={async (relPath, nextMeta) => {
             await requests.updateCollectionMeta(relPath, nextMeta);
@@ -502,6 +513,7 @@ export function RequestsSidebar({ requests, filterInputRef }: SidebarProps) {
 
 function NodeSettingsModal(props: {
   target: EditingTarget;
+  vars: VarMap;
   onClose: () => void;
   onSaveCollection: (relPath: string, meta: CollectionMeta) => Promise<void>;
   onSaveFolder: (relPath: string, meta: FolderMeta) => Promise<void>;
@@ -560,7 +572,7 @@ function NodeSettingsModal(props: {
         </div>
         <div className="req-field">
           <label>Default Auth (inherited by child requests)</label>
-          <AuthFields auth={auth} allowInherit={!isCol} onChange={setAuth} />
+          <AuthFields auth={auth} allowInherit={!isCol} vars={props.vars} onChange={setAuth} />
         </div>
         {isCol && (
           <div className="req-field">
@@ -584,9 +596,10 @@ function NodeSettingsModal(props: {
 export function AuthFields(props: {
   auth: AuthConfig;
   allowInherit: boolean;
+  vars: VarMap;
   onChange: (auth: AuthConfig) => void;
 }) {
-  const { auth, allowInherit, onChange } = props;
+  const { auth, allowInherit, vars, onChange } = props;
   const literalWarn = hasLiteralCredential(auth);
 
   return (
@@ -623,7 +636,9 @@ export function AuthFields(props: {
       {auth.type === "bearer" && (
         <div className="req-field">
           <label>Token</label>
-          <input
+          <VarInput
+            vars={vars}
+            wrapClassName="req-field-var"
             className="req-cell"
             spellCheck={false}
             placeholder="{{apiToken}}"
@@ -637,7 +652,9 @@ export function AuthFields(props: {
         <div className="req-auth-grid">
           <div className="req-field">
             <label>Username</label>
-            <input
+            <VarInput
+              vars={vars}
+              wrapClassName="req-field-var"
               className="req-cell"
               spellCheck={false}
               value={auth.username}
@@ -646,7 +663,9 @@ export function AuthFields(props: {
           </div>
           <div className="req-field">
             <label>Password</label>
-            <input
+            <VarInput
+              vars={vars}
+              wrapClassName="req-field-var"
               className="req-cell"
               spellCheck={false}
               placeholder="{{password}}"
@@ -661,7 +680,9 @@ export function AuthFields(props: {
         <div className="req-auth-grid">
           <div className="req-field">
             <label>Key</label>
-            <input
+            <VarInput
+              vars={vars}
+              wrapClassName="req-field-var"
               className="req-cell"
               spellCheck={false}
               value={auth.key}
@@ -670,7 +691,9 @@ export function AuthFields(props: {
           </div>
           <div className="req-field">
             <label>Value</label>
-            <input
+            <VarInput
+              vars={vars}
+              wrapClassName="req-field-var"
               className="req-cell"
               spellCheck={false}
               placeholder="{{apiKey}}"

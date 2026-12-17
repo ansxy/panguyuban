@@ -5,7 +5,10 @@ import {
   computeLineDiff,
   createLocalEnvironmentStore,
   extractJsonPaths,
+  formatVariableTooltip,
   hasLiteralCredential,
+  hasVariableTokens,
+  isLikelyJson,
   mergeReloadedTabs,
   prepareOutgoingRequest,
   redactExampleCapture,
@@ -15,6 +18,8 @@ import {
   resolvePathParams,
   searchWorkspaceTree,
   substituteVars,
+  tokenizeJson,
+  tokenizeVariables,
 } from "./requests_logic.ts";
 
 // 1. Variable precedence (Active Env > Collection > Globals) + single-pass non-recursion + redaction
@@ -303,5 +308,59 @@ assert.equal(merged.length, 1);
 assert.equal(merged[0].id, "t-keep");
 assert.equal(merged[0].draft.name, "Edited");
 assert.equal(merged[0].externalDrift, true);
+
+// 14. tokenizeVariables lossless split, port safety, resolved/unresolved/secret status, and tooltip
+const sampleUrl = "https://{{host}}:8080/users/:userId/items/:emptyId?t={{token}}&x={{missing}}";
+assert.equal(hasVariableTokens(sampleUrl, true), true);
+assert.equal(hasVariableTokens("https://example.com:8080/plain", true), false);
+const tokens = tokenizeVariables(sampleUrl, vars, {
+  highlightPathParams: true,
+  pathParams: [{ key: "userId", value: "42", enabled: true }],
+});
+assert.equal(tokens.map((t) => t.text).join(""), sampleUrl);
+assert.equal(tokens.find((t) => t.name === "host")?.status, "resolved");
+assert.equal(tokens.find((t) => t.name === "host")?.source, "env");
+assert.equal(tokens.find((t) => t.name === "token")?.secret, true);
+assert.equal(tokens.find((t) => t.name === "missing")?.status, "unresolved");
+assert.equal(tokens.find((t) => t.kind === "pathParam" && t.name === "userId")?.status, "resolved");
+assert.equal(tokens.find((t) => t.kind === "pathParam" && t.name === "emptyId")?.status, "unresolved");
+// Port :8080 must NOT be treated as a path param
+assert.equal(tokens.some((t) => t.kind === "pathParam" && t.name === "8080"), false);
+
+const tip = formatVariableTooltip(tokens) ?? "";
+assert.ok(tip.includes("{{host}} = staging.example.com (env)"));
+assert.ok(tip.includes("{{token}} = ••• (secret) (env)"));
+assert.ok(tip.includes("{{missing}} — unresolved variable"));
+assert.ok(tip.includes(":userId = 42"));
+assert.ok(tip.includes(":emptyId — unset path variable"));
+assert.equal(tip.includes("tok_secret_999"), false);
+
+// 15. tokenizeJson lossless split, token kinds, escapes, {{var}} preservation, and isLikelyJson
+const jsonSample =
+  '{\n  "id": 42,\n  "rate": -1.5e+2,\n  "name": "say \\"hi\\"\\\\",\n  "ok": true,\n  "off": false,\n  "empty": null,\n  "tpl": {{limit}},\n  "arr": ["a:b", "c"]\n}';
+const jTokens = tokenizeJson(jsonSample);
+assert.equal(jTokens.map((t) => t.text).join(""), jsonSample);
+assert.equal(jTokens.find((t) => t.text === '"id"')?.kind, "key");
+assert.equal(jTokens.find((t) => t.text === "42")?.kind, "number");
+assert.equal(jTokens.find((t) => t.text === "-1.5e+2")?.kind, "number");
+assert.equal(jTokens.find((t) => t.text === '"say \\"hi\\"\\\\"')?.kind, "string");
+assert.equal(jTokens.find((t) => t.text === "true")?.kind, "boolean");
+assert.equal(jTokens.find((t) => t.text === "false")?.kind, "boolean");
+assert.equal(jTokens.find((t) => t.text === "null")?.kind, "null");
+// Unquoted {{limit}} stays intact as plain text so VarTextarea can overlay variable pills
+assert.ok(jTokens.some((t) => t.kind === "plain" && t.text.includes("{{limit}}")));
+// String containing ':' inside an array is a string value, not a key
+assert.equal(jTokens.find((t) => t.text === '"a:b"')?.kind, "string");
+// Incomplete JSON mid-edit stays lossless and never miscolors identifiers like trueValue or v1
+const partialJson = '{"k": trueValue, "v": v1, "open": "abc';
+const pTokens = tokenizeJson(partialJson);
+assert.equal(pTokens.map((t) => t.text).join(""), partialJson);
+assert.equal(pTokens.some((t) => t.kind === "boolean"), false);
+assert.equal(pTokens.some((t) => t.kind === "number"), false);
+// isLikelyJson detection
+assert.equal(isLikelyJson('{"a": 1}'), true);
+assert.equal(isLikelyJson('\uFEFF[1, 2]'), true);
+assert.equal(isLikelyJson("<html>hi</html>", "text/html"), false);
+assert.equal(isLikelyJson('{"partial": ', "application/json; charset=utf-8"), true);
 
 console.log("requests_logic: ok");

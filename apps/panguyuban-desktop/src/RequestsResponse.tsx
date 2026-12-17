@@ -4,9 +4,11 @@ import {
   collectActiveSecrets,
   computeLineDiff,
   extractJsonPaths,
+  isLikelyJson,
   redactExampleCapture,
   redactOriginalRequest,
   redactText,
+  tokenizeJson,
 } from "./requests_logic";
 import type { EnvironmentConfig, EnvVariable, RequestFile, SavedExample } from "./requests_types";
 import type { RequestOutcome } from "./use_requests";
@@ -20,7 +22,7 @@ function formatSize(bytes: number): string {
 function prettyBody(body: string, truncated: boolean): string {
   if (truncated) return body;
   try {
-    return JSON.stringify(JSON.parse(body), null, 2);
+    return JSON.stringify(JSON.parse(body.replace(/^\uFEFF/, "")), null, 2);
   } catch {
     return body;
   }
@@ -121,10 +123,16 @@ export function RequestsResponse({
     setMatchIdx(0);
   }, [searchQuery, displayText]);
 
+  const responseContentType = useMemo(() => {
+    if (!res) return null;
+    const hit = res.headers.find(([k]) => k.toLowerCase() === "content-type");
+    return hit ? hit[1] : null;
+  }, [res]);
+
   useEffect(() => {
     if (matchedLines.length === 0 || !codeContainerRef.current) return;
     const lineNum = matchedLines[Math.min(matchIdx, matchedLines.length - 1)];
-    const lineHeight = 19.2; // 12px * 1.6 line-height
+    const lineHeight = parseFloat(getComputedStyle(codeContainerRef.current).lineHeight) || 21.45;
     codeContainerRef.current.scrollTo({ top: Math.max(0, lineNum * lineHeight - 60), behavior: "smooth" });
   }, [matchIdx, matchedLines]);
 
@@ -213,6 +221,11 @@ export function RequestsResponse({
           <dd>
             <kbd>⌘</kbd>
             <kbd>S</kbd>
+          </dd>
+          <dt>Close tab</dt>
+          <dd>
+            <kbd>⌘</kbd>
+            <kbd>W</kbd>
           </dd>
           <dt>Search response</dt>
           <dd>
@@ -490,7 +503,12 @@ export function RequestsResponse({
             ))}
           </div>
         ) : (
-          <CodeView text={displayText} wrap={wrap} containerRef={codeContainerRef} />
+          <CodeView
+            text={displayText}
+            wrap={wrap}
+            contentType={responseContentType}
+            containerRef={codeContainerRef}
+          />
         )
       ) : (
         <div className="req-panel" role="tabpanel">
@@ -551,24 +569,49 @@ export function RequestsResponse({
   );
 }
 
-/** Line numbers stay one text node beside the body, so even a 2 MB body stays two DOM nodes. */
+/** Line numbers stay one text node beside the body; JSON <= 200 KB gets syntax colors. */
 export function CodeView({
   text,
   wrap = false,
+  contentType,
   containerRef,
 }: {
   text: string;
   wrap?: boolean;
+  contentType?: string | null;
   containerRef?: React.RefObject<HTMLDivElement>;
 }) {
   const lineCount = text.split("\n").length;
   const gutter = useMemo(() => Array.from({ length: lineCount }, (_, i) => i + 1).join("\n"), [lineCount]);
+  const jsonTokens = useMemo(
+    () => (isLikelyJson(text, contentType) ? tokenizeJson(text) : null),
+    [text, contentType]
+  );
+
   return (
-    <div className="req-code" data-wrap={wrap || undefined} ref={containerRef} role="tabpanel">
+    <div
+      className="req-code"
+      data-wrap={wrap || undefined}
+      data-syntax={jsonTokens ? "json" : undefined}
+      ref={containerRef}
+      role="tabpanel"
+    >
       <pre className="req-gutter" aria-hidden="true">
         {gutter}
       </pre>
-      <pre className="req-code-text">{text}</pre>
+      <pre className="req-code-text">
+        {jsonTokens
+          ? jsonTokens.map((tok, i) =>
+              tok.kind === "plain" ? (
+                <React.Fragment key={i}>{tok.text}</React.Fragment>
+              ) : (
+                <span key={i} className="req-json-tok" data-json={tok.kind}>
+                  {tok.text}
+                </span>
+              )
+            )
+          : text}
+      </pre>
     </div>
   );
 }
