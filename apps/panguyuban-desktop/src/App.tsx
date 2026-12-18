@@ -40,6 +40,7 @@ import {
 import { OnboardingView, type OnboardingResult } from "./Onboarding";
 import {
   hubForSection,
+  NAV_HUBS,
   resolveHubTarget,
   visibleHubs,
   type HubKey,
@@ -52,7 +53,16 @@ import {
   shouldAutoOnboard,
   type WorkspaceMode,
 } from "./workspace_mode";
-import { SidebarSpaces, TerminalStages, useSpaces } from "./Spaces";
+import {
+  SidebarSpaces,
+  SpaceDragGhost,
+  TerminalStages,
+  useSpaceDrag,
+  useSpaces,
+  viewSectionsIn,
+  type SectionMeta,
+  type SpaceViewSection,
+} from "./Spaces";
 import { FolderPanel, PanelMode } from "./FolderPanel";
 import { RequestsView, useRequests } from "./Requests";
 import { type HandoffPrefill, MemoryView } from "./Memory";
@@ -139,6 +149,10 @@ function stateChip(state: string): string {
   return "chip";
 }
 
+const SECTION_META: Record<SpaceViewSection, SectionMeta> = Object.fromEntries(
+  NAV_HUBS.flatMap((h) => h.tabs.map((t) => [t.section, { label: t.label, icon: t.icon }]))
+) as Record<SpaceViewSection, SectionMeta>;
+
 function prKey(pr: PullRequest): string {
   return `${pr.repo}#${pr.number}`;
 }
@@ -195,14 +209,16 @@ export function App(): React.JSX.Element {
   const [features, setFeature, applyFeatures] = useFeatures();
   const [overviewWidgets, setOverviewWidget, applyOverviewWidgets] = useOverviewWidgets(mode);
   const agents = useAgents(true, isDev && onboarded && features.agents);
+  const spaces = useSpaces(agents.sessions, isDev && onboarded);
+  const visibleSpaceSections =
+    isDev && section === "terminal" && spaces.currentTab ? viewSectionsIn(spaces.currentTab.root) : [];
   const runtime = useRuntime(
-    section === "runtime" || section === "overview",
+    section === "runtime" || section === "overview" || visibleSpaceSections.includes("runtime"),
     isDev && onboarded && features.runtime
   );
   const calendar = useCalendar(onboarded && features.meetings);
   const builder = useBuilder(features.prototypes);
   const morningCheck = useMorningCheck();
-  const spaces = useSpaces(agents.sessions, isDev && onboarded);
   const requests = useRequests();
   // Set by an agent's "Hand off": opens the Memory view's composer on that folder.
   const [handoffPrefill, setHandoffPrefill] = useState<HandoffPrefill | null>(null);
@@ -364,14 +380,15 @@ export function App(): React.JSX.Element {
     ? activePr.diff_preview
     : diffs[activePrKey];
 
+  const prVisible = section === "git" || visibleSpaceSections.includes("git");
   useEffect(() => {
-    if (section !== "git" || !activePr || activeDiff) return;
+    if (!prVisible || !activePr || activeDiff) return;
     getPrDiff(activePr.repo, activePr.number)
       .then((lines) => setDiffs((d) => ({ ...d, [activePrKey]: lines })))
       .catch((err) =>
         setDiffs((d) => ({ ...d, [activePrKey]: [`Could not load diff: ${String(err)}`] }))
       );
-  }, [section, activePrKey]);
+  }, [prVisible, activePrKey]);
 
   const linkedPrForTicket = activeTicket
     ? prs.find((p) => p.linked_ticket_key === activeTicket.key)
@@ -424,12 +441,14 @@ export function App(): React.JSX.Element {
     setSection("terminal");
   }
 
+  const spaceDrag = useSpaceDrag(spaces, openSpace);
+
   function openTerminalTab(): void {
     spaces.openTab();
     setSection("terminal");
   }
 
-  // ⌘T new tab, ⌘D split right, ⇧⌘D split down, ⌘W close the focused terminal.
+  // ⌘T new tab, ⌘D split right, ⇧⌘D split down, ⌘W close the focused terminal or active request tab.
   // Captured before xterm sees them. Close Window is ⇧⌘W in the app menu, so ⌘W never closes the app.
   useEffect(() => {
     function onKey(e: KeyboardEvent): void {
@@ -442,9 +461,10 @@ export function App(): React.JSX.Element {
         e.preventDefault();
         spaces.splitFocused(e.shiftKey ? "col" : "row");
       } else if (key === "w" && !e.shiftKey) {
-        // Outside the terminals ⌘W does nothing rather than close the window.
+        // Outside terminals and requests, ⌘W does nothing rather than close the window.
         e.preventDefault();
         if (isDev && section === "terminal") spaces.closeFocused();
+        else if (section === "requests" && requests.currentTab) requests.closeTab(requests.currentTab.id);
       }
     }
     window.addEventListener("keydown", onKey, true);
@@ -771,202 +791,26 @@ export function App(): React.JSX.Element {
     );
   }
 
-  return (
-    <>
-    {rerunOnboarding && (
-      <OnboardingView
-        initialMode={mode}
-        initialWidgets={overviewWidgets}
-        canCancel
-        availableAgentsCount={builder.liveAgents.length}
-        onImportCalendar={handleImportCalendar}
-        onComplete={handleOnboardingComplete}
-        onCancel={() => setRerunOnboarding(false)}
-      />
-    )}
-    <div
-      className="app-shell"
-      hidden={rerunOnboarding}
-      data-sidebar-collapsed={layout.sidebarCollapsed || undefined}
-      style={
-        {
-          "--sidebar-w": `${layout.sidebarWidth}px`,
-          "--list-w": `${layout.listWidth}px`,
-        } as React.CSSProperties
-      }
-    >
-      <div className="workspace-grid">
-        <aside id="sidebar" className="sidebar" aria-label="Workspace navigation">
-          <div className="sidebar-head">
-            <span className="wordmark">
-              <Logo size={16} />
-              Panguyuban
-            </span>
-            <button
-              type="button"
-              className="collapse-btn"
-              aria-controls="sidebar"
-              aria-expanded={!layout.sidebarCollapsed}
-              aria-label={layout.sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-              title={layout.sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-              onClick={() => setLayout({ sidebarCollapsed: !layout.sidebarCollapsed })}
-            >
-              <Icon name={layout.sidebarCollapsed ? "expand" : "collapse"} size={14} />
-            </button>
-          </div>
-          {!layout.sidebarCollapsed && (
-            <Splitter
-              label="Resize sidebar"
-              controls="sidebar"
-              value={layout.sidebarWidth}
-              min={180}
-              max={360}
-              defaultValue={DEFAULT_LAYOUT.sidebarWidth}
-              onChange={(sidebarWidth) => setLayout({ sidebarWidth })}
-            />
-          )}
-
-          <nav className="sidebar-group" aria-label="Workspace">
-            {hubs.map((hub) => {
-              const meta = hubMeta(hub);
-              return (
-                <NavItem
-                  key={hub.key}
-                  icon={hub.icon}
-                  label={hub.label}
-                  count={meta.count}
-                  attention={meta.attention}
-                  waitingCount={meta.waitingCount}
-                  current={activeHubKey === hub.key}
-                  collapsed={layout.sidebarCollapsed}
-                  onSelect={() => handleMenuSelect(resolveHubTarget(hub, lastTabByHub))}
-                />
-              );
-            })}
-          </nav>
-
-          {isDev && <SidebarSpaces spaces={spaces} inTerminal={section === "terminal"} onOpen={openSpace} />}
-        </aside>
-
-        <div className="stage">
-          {/* Hub sub-navigation bar for multi-tab hubs (Work, Agents, Studio, Toolbox). */}
-          {activeHub && activeHub.tabs.length > 1 && (
-            <div className="tabbar hub-tabbar" role="tablist" aria-label={activeHub.label}>
-              {activeHub.tabs.map((tab) => {
-                const current = section === tab.section;
-                const count = tabCount(tab.section);
-                const waiting = tab.section === "agents" ? agents.waiting : 0;
-                return (
-                  <button
-                    key={tab.section}
-                    type="button"
-                    role="tab"
-                    aria-selected={current}
-                    className="hub-tab"
-                    data-current={current || undefined}
-                    onClick={() => handleMenuSelect(tab.section)}
-                  >
-                    <Icon name={tab.icon} size={14} />
-                    <span>{tab.label}</span>
-                    {waiting > 0 && (
-                      <span className="nav-waiting measured" title={`${waiting} waiting for you`}>
-                        ◆ {waiting}
-                      </span>
-                    )}
-                    {count !== undefined && count > 0 && (
-                      <span className="hub-tab-count measured">{count}</span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Terminal tabs only belong to the terminals; other views get the full height. */}
-          {section === "terminal" && (
-            <div className="tabbar" role="toolbar" aria-label="Tabs">
-              {(spaces.active?.tabs ?? []).map((tab, idx) => {
-                const current = section === "terminal" && tab.id === spaces.currentTab?.id;
-                return (
-                  <div key={tab.id} className="tab" data-current={current || undefined}>
-                    <button
-                      type="button"
-                      className="tab-main"
-                      aria-pressed={current}
-                      onClick={() => {
-                        spaces.selectTab(tab.id);
-                        setSection("terminal");
-                      }}
-                    >
-                      <span aria-hidden="true">›_</span> {idx + 1}
-                    </button>
-                    <button
-                      type="button"
-                      className="tab-close"
-                      aria-label={`Close terminal tab ${idx + 1}`}
-                      onClick={() => spaces.closeTab(tab.id)}
-                    >
-                      ×
-                    </button>
-                  </div>
-                );
-              })}
-              <button
-                type="button"
-                className="tab-add"
-                aria-label="New terminal tab"
-                title="New terminal tab (⌘T)"
-                onClick={openTerminalTab}
-              >
-                +
+  function renderSection(viewSection: SpaceViewSection): React.ReactNode {
+    const needed = sectionFeature[viewSection];
+    if (needed && (!features[needed] || !isFeatureAllowedInMode(needed, mode))) {
+      return (
+        <main className="main-stage main-stage--single">
+          <section className="pane" aria-live="polite">
+            <div className="state-box">
+              <h2>{SECTION_META[viewSection].label} is turned off</h2>
+              <p className="lead">Enable it in Settings to use it here.</p>
+              <button type="button" className="btn btn--primary" onClick={() => handleMenuSelect("settings")}>
+                Open settings
               </button>
-              <span className="tabbar-spacer" />
-              {space?.branch && (
-                <span className="tabbar-meta" title={space.github_repo ? `${space.github_repo} (${space.branch})` : space.branch}>
-                  <Icon name="pr" size={12} />
-                  {space.branch}
-                </span>
-              )}
-              {(["files", "changes"] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  className="tab-add tab-toggle"
-                  aria-pressed={sidePanel === mode}
-                  onClick={() => setSidePanel(sidePanel === mode ? null : mode)}
-                >
-                  <Icon name={mode} size={14} />
-                  {mode === "files" ? "Files" : "Changes"}
-                </button>
-              ))}
             </div>
-          )}
-
-          {/* Always mounted in Developer mode (hidden off the terminals) so shells keep running. */}
-          {isDev && (
-          <div className="term-area" hidden={section !== "terminal"}>
-            <TerminalStages spaces={spaces} shown={section === "terminal"} />
-
-            {!spaces.currentTab && (
-              <main className="main-stage main-stage--single">
-                <section className="pane" aria-live="polite">
-                  <div className="state-box">
-                    <h1>No terminals open</h1>
-                    <button type="button" className="btn btn--primary" onClick={openTerminalTab}>
-                      Open a terminal (⌘T)
-                    </button>
-                  </div>
-                </section>
-              </main>
-            )}
-
-            {sidePanel && spaces.currentTab && (
-              <FolderPanel mode={sidePanel} cwd={spaces.cwdOf(spaces.active)} onClose={() => setSidePanel(null)} />
-            )}
-          </div>
-          )}
-
-          {section !== "terminal" && dataState === "loading" && (
+          </section>
+        </main>
+      );
+    }
+    return (
+      <>
+          {dataState === "loading" && (
             <main className="main-stage main-stage--single">
               <section className="pane" aria-live="polite">
                 <div className="state-box">
@@ -979,32 +823,31 @@ export function App(): React.JSX.Element {
             </main>
           )}
 
-          {section !== "terminal" &&
-            (dataState === "empty" ||
+          {(dataState === "empty" ||
               (dataState === "full" &&
-                ((section === "tickets" && !activeTicket) || (section === "git" && !activePr)))) && (
+                ((viewSection === "tickets" && !activeTicket) || (viewSection === "git" && !activePr)))) && (
             <main className="main-stage main-stage--single">
               <section className="pane" aria-live="polite">
-                {(section === "tickets" || section === "git") && (
+                {(viewSection === "tickets" || viewSection === "git") && (
                   <div className="pane-header">
-                    <h1>{section === "git" ? "Pull requests" : "Tickets"}</h1>
+                    <h1>{viewSection === "git" ? "Pull requests" : "Tickets"}</h1>
                     <div className="pane-tools">
-                      {section === "git" && (
+                      {viewSection === "git" && (
                         <span className="chip chip--instrument">
                           {space?.github_repo || dashboard?.config.github_repo || "All repos"}
                         </span>
                       )}
                       <PaneRefresh
-                        label={section === "git" ? "Pull requests" : "Tickets"}
-                        refreshing={refreshing === (section === "git" ? "git" : "plane")}
+                        label={viewSection === "git" ? "Pull requests" : "Tickets"}
+                        refreshing={refreshing === (viewSection === "git" ? "git" : "plane")}
                         disabled={refreshing !== null}
-                        onRefresh={() => handleRefresh(section === "git" ? "git" : "plane")}
+                        onRefresh={() => handleRefresh(viewSection === "git" ? "git" : "plane")}
                       />
                     </div>
                   </div>
                 )}
                 <div className="state-box">
-                  <h2>{section === "git" ? "No pull requests here" : "No tickets here"}</h2>
+                  <h2>{viewSection === "git" ? "No pull requests here" : "No tickets here"}</h2>
                   <p className="lead">
                     Nothing is waiting on you, or it has not synced yet.
                   </p>
@@ -1020,9 +863,8 @@ export function App(): React.JSX.Element {
             </main>
           )}
 
-          {section !== "terminal" &&
-            dataState === "error" &&
-            (section === "tickets" || section === "git" || (isDev && section === "overview")) && (
+          {dataState === "error" &&
+            (viewSection === "tickets" || viewSection === "git" || (isDev && viewSection === "overview")) && (
             <main className="main-stage main-stage--single">
               <section className="pane" aria-live="polite">
                 <div className="state-box">
@@ -1054,7 +896,7 @@ export function App(): React.JSX.Element {
             </main>
           )}
 
-          {dataState === "full" && section === "tickets" && activeTicket && (
+          {dataState === "full" && viewSection === "tickets" && activeTicket && (
             <main className="main-stage" data-focus={layout.detailFocused || undefined}>
               <section id="ticket-list" className="pane pane--list" aria-label="Ticket queue">
                 <Splitter
@@ -1347,7 +1189,7 @@ export function App(): React.JSX.Element {
             </main>
           )}
 
-          {dataState === "full" && section === "git" && activePr && (
+          {dataState === "full" && viewSection === "git" && activePr && (
             <main className="main-stage" data-focus={layout.detailFocused || undefined}>
               <section id="pr-list" className="pane pane--list" aria-label="GitHub pull request queue">
                 <Splitter
@@ -1596,7 +1438,7 @@ export function App(): React.JSX.Element {
             </main>
           )}
 
-          {dataState === "full" && section === "agents" && (
+          {dataState === "full" && viewSection === "agents" && (
             <main className="main-stage" data-focus={layout.detailFocused || undefined}>
               <AgentsView
                 agents={agents}
@@ -1647,7 +1489,7 @@ export function App(): React.JSX.Element {
             </main>
           )}
 
-          {dataState !== "loading" && section === "bots" && (
+          {dataState !== "loading" && viewSection === "bots" && (
             <main className="main-stage" data-focus={layout.detailFocused || undefined}>
               <BotsView
                 state={bots}
@@ -1671,7 +1513,7 @@ export function App(): React.JSX.Element {
             </main>
           )}
 
-          {dataState !== "loading" && section === "runtime" && (
+          {dataState !== "loading" && viewSection === "runtime" && (
             <main className="main-stage" data-focus={layout.detailFocused || undefined}>
               <RuntimeView
                 runtime={runtime}
@@ -1699,7 +1541,7 @@ export function App(): React.JSX.Element {
             </main>
           )}
 
-          {dataState !== "loading" && section === "builder" && (
+          {dataState !== "loading" && viewSection === "builder" && (
             <main
               className={builder.project ? "main-stage main-stage--builder" : "main-stage main-stage--single"}
             >
@@ -1707,7 +1549,7 @@ export function App(): React.JSX.Element {
             </main>
           )}
 
-          {dataState !== "loading" && section === "design" && (
+          {dataState !== "loading" && viewSection === "design" && (
             <main className="main-stage main-stage--single">
               <Suspense fallback={null}>
                 <DesignView builder={builder} />
@@ -1715,7 +1557,7 @@ export function App(): React.JSX.Element {
             </main>
           )}
 
-          {(dataState === "full" || (!isDev && dataState === "error")) && section === "overview" && (
+          {(dataState === "full" || (!isDev && dataState === "error")) && viewSection === "overview" && (
             <main className="main-stage main-stage--single">
               <OverviewView
                 mode={mode}
@@ -1796,17 +1638,279 @@ export function App(): React.JSX.Element {
             </main>
           )}
 
-          {dataState === "full" && section === "requests" && <RequestsView requests={requests} />}
+          {dataState === "full" && viewSection === "requests" && <RequestsView requests={requests} />}
 
-          {dataState === "full" && section === "memory" && (
+          {dataState === "full" && viewSection === "memory" && (
             <MemoryView prefill={handoffPrefill} runIn={spaces.runIn} showTerminal={() => setSection("terminal")} />
           )}
 
-          {dataState !== "loading" && section === "tools" && (
+          {dataState !== "loading" && viewSection === "tools" && (
             <main className="main-stage main-stage--single">
               <Suspense fallback={null}>
                 <ToolsView />
               </Suspense>
+            </main>
+          )}
+
+      </>
+    );
+  }
+
+  return (
+    <>
+    {rerunOnboarding && (
+      <OnboardingView
+        initialMode={mode}
+        initialWidgets={overviewWidgets}
+        canCancel
+        availableAgentsCount={builder.liveAgents.length}
+        onImportCalendar={handleImportCalendar}
+        onComplete={handleOnboardingComplete}
+        onCancel={() => setRerunOnboarding(false)}
+      />
+    )}
+    <div
+      className="app-shell"
+      hidden={rerunOnboarding}
+      data-sidebar-collapsed={layout.sidebarCollapsed || undefined}
+      style={
+        {
+          "--sidebar-w": `${layout.sidebarWidth}px`,
+          "--list-w": `${layout.listWidth}px`,
+        } as React.CSSProperties
+      }
+    >
+      <div className="workspace-grid">
+        <aside id="sidebar" className="sidebar" aria-label="Workspace navigation">
+          <div className="sidebar-head">
+            <span className="wordmark">
+              <Logo size={16} />
+              Panguyuban
+            </span>
+            <button
+              type="button"
+              className="collapse-btn"
+              aria-controls="sidebar"
+              aria-expanded={!layout.sidebarCollapsed}
+              aria-label={layout.sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              title={layout.sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              onClick={() => setLayout({ sidebarCollapsed: !layout.sidebarCollapsed })}
+            >
+              <Icon name={layout.sidebarCollapsed ? "expand" : "collapse"} size={14} />
+            </button>
+          </div>
+          {!layout.sidebarCollapsed && (
+            <Splitter
+              label="Resize sidebar"
+              controls="sidebar"
+              value={layout.sidebarWidth}
+              min={180}
+              max={360}
+              defaultValue={DEFAULT_LAYOUT.sidebarWidth}
+              onChange={(sidebarWidth) => setLayout({ sidebarWidth })}
+            />
+          )}
+
+          <nav className="sidebar-group" aria-label="Workspace">
+            {hubs.map((hub) => {
+              const meta = hubMeta(hub);
+              const targetSection = resolveHubTarget(hub, lastTabByHub);
+              const dragSection =
+                isDev && targetSection !== "terminal" && targetSection !== "settings" ? targetSection : null;
+              return (
+                <NavItem
+                  key={hub.key}
+                  icon={hub.icon}
+                  label={hub.label}
+                  count={meta.count}
+                  attention={meta.attention}
+                  waitingCount={meta.waitingCount}
+                  current={activeHubKey === hub.key}
+                  collapsed={layout.sidebarCollapsed}
+                  onSelect={() => handleMenuSelect(targetSection)}
+                  onDragPointerDown={
+                    dragSection
+                      ? (e) =>
+                          spaceDrag.beginDrag(
+                            {
+                              kind: "section",
+                              section: dragSection,
+                              ...SECTION_META[dragSection],
+                            },
+                            e
+                          )
+                      : undefined
+                  }
+                />
+              );
+            })}
+          </nav>
+
+          {isDev && (
+            <SidebarSpaces
+              spaces={spaces}
+              inTerminal={section === "terminal"}
+              hoverSpaceId={spaceDrag.drag?.hoverSpaceId}
+              dragging={Boolean(spaceDrag.drag)}
+              onOpen={openSpace}
+            />
+          )}
+        </aside>
+
+        <div className="stage">
+          {/* Hub sub-navigation bar for multi-tab hubs (Work, Agents, Studio, Toolbox). */}
+          {activeHub && activeHub.tabs.length > 1 && (
+            <div className="tabbar hub-tabbar" role="tablist" aria-label={activeHub.label}>
+              {activeHub.tabs.map((tab) => {
+                const current = section === tab.section;
+                const count = tabCount(tab.section);
+                const waiting = tab.section === "agents" ? agents.waiting : 0;
+                const dragSec =
+                  isDev && tab.section !== "terminal" && tab.section !== "settings" ? tab.section : null;
+                return (
+                  <button
+                    key={tab.section}
+                    type="button"
+                    role="tab"
+                    aria-selected={current}
+                    className="hub-tab"
+                    data-current={current || undefined}
+                    data-draggable={dragSec ? "true" : undefined}
+                    title={dragSec ? `Drag ${tab.label} onto a Space to split` : undefined}
+                    onPointerDown={
+                      dragSec
+                        ? (e) =>
+                            spaceDrag.beginDrag(
+                              {
+                                kind: "section",
+                                section: dragSec,
+                                label: tab.label,
+                                icon: tab.icon,
+                              },
+                              e
+                            )
+                        : undefined
+                    }
+                    onClick={() => handleMenuSelect(tab.section)}
+                  >
+                    <Icon name={tab.icon} size={14} />
+                    <span>{tab.label}</span>
+                    {waiting > 0 && (
+                      <span className="nav-waiting measured" title={`${waiting} waiting for you`}>
+                        ◆ {waiting}
+                      </span>
+                    )}
+                    {count !== undefined && count > 0 && (
+                      <span className="hub-tab-count measured">{count}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Terminal tabs only belong to the terminals; other views get the full height. */}
+          {section === "terminal" && (
+            <div className="tabbar" role="toolbar" aria-label="Tabs">
+              {(spaces.active?.tabs ?? []).map((tab, idx) => {
+                const current = section === "terminal" && tab.id === spaces.currentTab?.id;
+                return (
+                  <div key={tab.id} className="tab" data-current={current || undefined}>
+                    <button
+                      type="button"
+                      className="tab-main"
+                      aria-pressed={current}
+                      onClick={() => {
+                        spaces.selectTab(tab.id);
+                        setSection("terminal");
+                      }}
+                    >
+                      <span aria-hidden="true">›_</span> {idx + 1}
+                    </button>
+                    <button
+                      type="button"
+                      className="tab-close"
+                      aria-label={`Close terminal tab ${idx + 1}`}
+                      onClick={() => spaces.closeTab(tab.id)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
+              <button
+                type="button"
+                className="tab-add"
+                aria-label="New terminal tab"
+                title="New terminal tab (⌘T)"
+                onClick={openTerminalTab}
+              >
+                +
+              </button>
+              <span className="tabbar-spacer" />
+              {space?.branch && (
+                <span className="tabbar-meta" title={space.github_repo ? `${space.github_repo} (${space.branch})` : space.branch}>
+                  <Icon name="pr" size={12} />
+                  {space.branch}
+                </span>
+              )}
+              {(["files", "changes"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className="tab-add tab-toggle"
+                  aria-pressed={sidePanel === mode}
+                  onClick={() => setSidePanel(sidePanel === mode ? null : mode)}
+                >
+                  <Icon name={mode} size={14} />
+                  {mode === "files" ? "Files" : "Changes"}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Always mounted in Developer mode (hidden off the terminals) so shells keep running. */}
+          {isDev && (
+          <div className="term-area" hidden={section !== "terminal"}>
+            <TerminalStages
+              spaces={spaces}
+              shown={section === "terminal"}
+              drag={spaceDrag.drag}
+              onStartPaneDrag={spaceDrag.beginDrag}
+              sectionMeta={(s) => SECTION_META[s]}
+              renderView={renderSection}
+              onPopOutSection={(s) => handleMenuSelect(s)}
+            />
+
+            {!spaces.currentTab && (
+              <main className="main-stage main-stage--single">
+                <section className="pane" aria-live="polite">
+                  <div className="state-box">
+                    <h1>No terminals open</h1>
+                    <button type="button" className="btn btn--primary" onClick={openTerminalTab}>
+                      Open a terminal (⌘T)
+                    </button>
+                  </div>
+                </section>
+              </main>
+            )}
+
+            {sidePanel && spaces.currentTab && (
+              <FolderPanel mode={sidePanel} cwd={spaces.cwdOf(spaces.active)} onClose={() => setSidePanel(null)} />
+            )}
+          </div>
+          )}
+
+          {section !== "terminal" && section !== "settings" && renderSection(section)}
+
+          {section === "settings" && dataState === "loading" && (
+            <main className="main-stage main-stage--single">
+              <section className="pane" aria-live="polite">
+                <div className="state-box">
+                  <h1>Loading your workspace…</h1>
+                  <div className="skeleton-line"></div>
+                </div>
+              </section>
             </main>
           )}
 
@@ -2161,6 +2265,7 @@ export function App(): React.JSX.Element {
         onOpenAgents={() => handleMenuSelect("agents")}
         onOpenSettings={() => handleMenuSelect("settings")}
       />
+      <SpaceDragGhost drag={spaceDrag.drag} />
     </div>
     </>
   );
@@ -2290,6 +2395,7 @@ function NavItem(props: {
   /** Something here needs the user (e.g. an agent waiting for input). */
   attention?: boolean;
   onSelect: () => void;
+  onDragPointerDown?: (e: React.PointerEvent) => void;
 }) {
   const showWaiting = props.waitingCount !== undefined && props.waitingCount > 0;
   const showCount = props.count !== undefined && props.count > 0;
@@ -2303,7 +2409,9 @@ function NavItem(props: {
         type="button"
         className="nav-item-main"
         aria-current={props.current ? "page" : undefined}
-        title={props.collapsed ? props.label : undefined}
+        data-draggable={props.onDragPointerDown ? "true" : undefined}
+        title={props.collapsed ? props.label : props.onDragPointerDown ? `Click to open, or drag onto a Space` : undefined}
+        onPointerDown={props.onDragPointerDown}
         onClick={props.onSelect}
       >
         <span className="nav-glyph">

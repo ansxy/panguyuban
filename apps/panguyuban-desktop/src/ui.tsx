@@ -24,6 +24,7 @@ const ICONS = {
   next: "M6.25 4.5 9.75 8l-3.5 3.5",
   plus: "M8 3.5v9 M3.5 8h9",
   close: "M4.5 4.5l7 7 M11.5 4.5l-7 7",
+  terminal: "M3 5l3 3-3 3 M8.5 11H13",
 } as const;
 
 export type IconName = keyof typeof ICONS;

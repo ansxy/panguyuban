@@ -19,6 +19,7 @@ mod http;
 mod memory;
 mod morning_check;
 mod provider;
+mod requests_store;
 mod roster;
 mod runtime;
 mod spaces;
@@ -866,7 +867,14 @@ async fn space_status(paths: Vec<String>) -> Result<Vec<spaces::SpaceStatus>, St
 /// Only the documents the UI keeps in the database.
 fn check_app_data_key(key: &str) -> Result<(), String> {
     match key {
-        "builder" | "requests" | "memory" | "handoffs" | "providers" | "roster" => Ok(()),
+        "builder"
+        | "requests"
+        | "requests_meta"
+        | "requests_envs"
+        | "memory"
+        | "handoffs"
+        | "providers"
+        | "roster" => Ok(()),
         _ => Err(format!("unknown app data key: {key}")),
     }
 }
@@ -957,8 +965,115 @@ async fn roster_remove(slug: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn send_http(request: http::HttpRequest) -> Result<http::HttpResponse, String> {
-    http::send(request).await
+async fn send_http(
+    registry: tauri::State<'_, http::HttpRegistry>,
+    request: http::HttpRequest,
+) -> Result<http::HttpResponse, String> {
+    http::send_with_registry(&registry, request).await
+}
+
+#[tauri::command]
+fn cancel_http(registry: tauri::State<'_, http::HttpRegistry>, request_id: String) -> bool {
+    registry.cancel(&request_id)
+}
+
+#[tauri::command]
+async fn requests_load_workspace(root: String) -> Result<requests_store::WorkspaceTree, String> {
+    tokio::task::spawn_blocking(move || requests_store::load_workspace(&root))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn requests_read_item(
+    root: String,
+    rel_path: String,
+) -> Result<requests_store::ReadItemResult, String> {
+    tokio::task::spawn_blocking(move || requests_store::read_item(&root, &rel_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn requests_write_item(
+    root: String,
+    rel_path: String,
+    item: serde_json::Value,
+    expected_hash: Option<String>,
+    force: bool,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        requests_store::write_item(&root, &rel_path, &item, expected_hash.as_deref(), force)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn requests_write_meta(
+    root: String,
+    rel_path: String,
+    meta: serde_json::Value,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || requests_store::write_meta(&root, &rel_path, &meta))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn requests_create_folder(
+    root: String,
+    parent_rel_path: String,
+    slug: String,
+    is_collection: bool,
+    meta: serde_json::Value,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        requests_store::create_folder(&root, &parent_rel_path, &slug, is_collection, &meta)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn requests_import_collection(
+    root: String,
+    slug: String,
+    tree: requests_store::ImportedCollectionPayload,
+    mode: String,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        requests_store::import_collection(&root, &slug, &tree, &mode)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn requests_delete_path(root: String, rel_path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || requests_store::delete_path(&root, &rel_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn requests_move_item(
+    root: String,
+    from_rel_path: String,
+    to_dir_rel_path: String,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        requests_store::move_item(&root, &from_rel_path, &to_dir_rel_path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pick_local_path(kind: String) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || requests_store::pick_local_path(&kind))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1108,6 +1223,7 @@ pub fn run() {
         .manage(controller)
         .manage(Tracker::default())
         .manage(terminal::Terminals::default())
+        .manage(http::HttpRegistry::default())
         .manage(bot_manager)
         .on_menu_event(|app, event| {
             if event.id() == CLOSE_WINDOW {
@@ -1164,6 +1280,16 @@ pub fn run() {
             folder_read_file,
             folder_changes,
             send_http,
+            cancel_http,
+            requests_load_workspace,
+            requests_read_item,
+            requests_write_item,
+            requests_write_meta,
+            requests_create_folder,
+            requests_import_collection,
+            requests_delete_path,
+            requests_move_item,
+            pick_local_path,
             app_data_get,
             app_data_set,
             provider_models,

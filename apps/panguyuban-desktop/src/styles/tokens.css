@@ -14,6 +14,7 @@
   --color-accent: oklch(82% 0.15 80); --color-accent-ink: oklch(18% 0.04 75); --color-accent-soft: oklch(29% 0.05 80); --color-focus: oklch(82% 0.15 80);
   --color-cool: oklch(77% 0.12 245); --color-cool-soft: oklch(29% 0.05 245);
   --color-ok: oklch(76% 0.15 150); --color-ok-soft: oklch(24.5% 0.03 150); --color-bad: oklch(70% 0.17 25); --color-bad-soft: oklch(24.5% 0.035 25);
+  --color-json-key: oklch(78% 0.13 235); --color-json-string: oklch(78% 0.13 148); --color-json-number: oklch(82% 0.15 75); --color-json-bool: oklch(76% 0.15 310); --color-json-null: oklch(72% 0.15 25); --color-json-punct: var(--color-muted);
   --color-canvas-light: oklch(98% 0.004 250);
   --font-display: "Host Grotesk", ui-sans-serif, system-ui, sans-serif; --font-body: var(--font-display);
   --font-outlier: "Atkinson Hyperlegible Mono", ui-monospace, monospace;
@@ -42,6 +43,7 @@
   --color-bad: #ff5555;
   --color-bad-soft: #4a2b33;
   --color-error: #ff5555; --color-success: #50fa7b;
+  --color-json-key: #8be9fd; --color-json-string: #50fa7b; --color-json-number: #ffb86c; --color-json-bool: #bd93f9; --color-json-null: #ff79c6; --color-json-punct: #6272a4;
 }
 
 :root[data-theme="gruvbox"] {
@@ -64,6 +66,7 @@
   --color-bad: #fb4934;
   --color-bad-soft: #4a2420;
   --color-error: #fb4934; --color-success: #b8bb26;
+  --color-json-key: #83a598; --color-json-string: #b8bb26; --color-json-number: #fe8019; --color-json-bool: #d3869b; --color-json-null: #fb4934; --color-json-punct: #928374;
 }
 
 :root[data-theme="nord"] {
@@ -86,6 +89,7 @@
   --color-bad: #bf616a;
   --color-bad-soft: #48333a;
   --color-error: #bf616a; --color-success: #a3be8c;
+  --color-json-key: #88c0d0; --color-json-string: #a3be8c; --color-json-number: #ebcb8b; --color-json-bool: #b48ead; --color-json-null: #bf616a; --color-json-punct: #616e88;
 }
 
 :root[data-theme="tokyo-night"] {
@@ -108,4 +112,5 @@
   --color-bad: #f7768e;
   --color-bad-soft: #3f2330;
   --color-error: #f7768e; --color-success: #9ece6a;
+  --color-json-key: #7aa2f7; --color-json-string: #9ece6a; --color-json-number: #ff9e64; --color-json-bool: #bb9af7; --color-json-null: #f7768e; --color-json-punct: #565f89;
 }

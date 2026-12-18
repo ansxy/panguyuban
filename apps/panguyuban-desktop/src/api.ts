@@ -1,4 +1,13 @@
 import { Channel } from "@tauri-apps/api/core";
+import type {
+  BodyPayload,
+  CollectionMeta,
+  FolderMeta,
+  ImportedCollectionPayload,
+  ReadItemResult,
+  RequestFile,
+  WorkspaceTree,
+} from "./requests_types";
 
 export type TicketState =
   | "Backlog"
@@ -603,10 +612,12 @@ export function folderChanges(path: string): Promise<string[]> {
 }
 
 export interface HttpRequest {
+  request_id?: string;
   method: string;
   url: string;
   headers: [string, string][];
-  body: string;
+  body?: string;
+  body_payload?: BodyPayload;
 }
 
 export interface HttpResponse {
@@ -618,6 +629,7 @@ export interface HttpResponse {
   size: number;
   truncated: boolean;
   elapsed_ms: number;
+  final_url: string;
 }
 
 const NEEDS_DESKTOP = "Providers need the desktop app";
@@ -646,7 +658,110 @@ export async function providerHasKey(id: string): Promise<boolean> {
 
 /** Sends a request from Rust (no CORS); rejects on network or URL errors. */
 export function sendHttp(request: HttpRequest): Promise<HttpResponse> {
-  return window.__TAURI_INTERNALS__!.invoke<HttpResponse>("send_http", { request });
+  if (!window.__TAURI_INTERNALS__?.invoke) {
+    return Promise.reject(new Error("HTTP client requires the desktop app"));
+  }
+  return window.__TAURI_INTERNALS__.invoke<HttpResponse>("send_http", { request });
+}
+
+export async function cancelHttp(requestId: string): Promise<boolean> {
+  if (!window.__TAURI_INTERNALS__?.invoke) return false;
+  return window.__TAURI_INTERNALS__.invoke<boolean>("cancel_http", { requestId });
+}
+
+export async function requestsLoadWorkspace(root: string): Promise<WorkspaceTree> {
+  if (!window.__TAURI_INTERNALS__?.invoke) {
+    return { root, collections: [] };
+  }
+  return window.__TAURI_INTERNALS__.invoke<WorkspaceTree>("requests_load_workspace", { root });
+}
+
+export async function requestsReadItem(root: string, relPath: string): Promise<ReadItemResult> {
+  if (!window.__TAURI_INTERNALS__?.invoke) {
+    throw new Error("Reading saved requests requires the desktop app");
+  }
+  return window.__TAURI_INTERNALS__.invoke<ReadItemResult>("requests_read_item", { root, relPath });
+}
+
+export async function requestsWriteItem(
+  root: string,
+  relPath: string,
+  item: RequestFile,
+  expectedHash: string | null,
+  force = false
+): Promise<string> {
+  if (!window.__TAURI_INTERNALS__?.invoke) return "browser-preview";
+  return window.__TAURI_INTERNALS__.invoke<string>("requests_write_item", {
+    root,
+    relPath,
+    item,
+    expectedHash,
+    force,
+  });
+}
+
+export async function requestsWriteMeta(
+  root: string,
+  relPath: string,
+  meta: CollectionMeta | FolderMeta
+): Promise<void> {
+  if (!window.__TAURI_INTERNALS__?.invoke) return;
+  return window.__TAURI_INTERNALS__.invoke<void>("requests_write_meta", { root, relPath, meta });
+}
+
+export async function requestsCreateFolder(
+  root: string,
+  parentRelPath: string,
+  slug: string,
+  isCollection: boolean,
+  meta: CollectionMeta | FolderMeta
+): Promise<string> {
+  if (!window.__TAURI_INTERNALS__?.invoke) return slug;
+  return window.__TAURI_INTERNALS__.invoke<string>("requests_create_folder", {
+    root,
+    parentRelPath,
+    slug,
+    isCollection,
+    meta,
+  });
+}
+
+export async function requestsImportCollection(
+  root: string,
+  slug: string,
+  tree: ImportedCollectionPayload,
+  mode: "copy" | "replace"
+): Promise<string> {
+  if (!window.__TAURI_INTERNALS__?.invoke) return slug;
+  return window.__TAURI_INTERNALS__.invoke<string>("requests_import_collection", {
+    root,
+    slug,
+    tree,
+    mode,
+  });
+}
+
+export async function requestsDeletePath(root: string, relPath: string): Promise<void> {
+  if (!window.__TAURI_INTERNALS__?.invoke) return;
+  return window.__TAURI_INTERNALS__.invoke<void>("requests_delete_path", { root, relPath });
+}
+
+export async function requestsMoveItem(
+  root: string,
+  fromRelPath: string,
+  toDirRelPath: string
+): Promise<string> {
+  if (!window.__TAURI_INTERNALS__?.invoke) return `${toDirRelPath}/${fromRelPath}`;
+  return window.__TAURI_INTERNALS__.invoke<string>("requests_move_item", {
+    root,
+    fromRelPath,
+    toDirRelPath,
+  });
+}
+
+export async function pickLocalPath(kind: "file" | "folder"): Promise<string | null> {
+  if (!window.__TAURI_INTERNALS__?.invoke) return null;
+  return window.__TAURI_INTERNALS__.invoke<string | null>("pick_local_path", { kind });
 }
 
 const DATA_PREFIX = "panguyuban.data.";
