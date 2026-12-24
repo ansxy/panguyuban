@@ -4,7 +4,8 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { tokenColor } from "./theme";
-import { TermInfo, termClose, termInfo, termOpen, termOpenTarget, termRead, termResize, termWrite } from "./api";
+import { duration } from "./Agents";
+import { type AgentSession, TermInfo, termClose, termInfo, termOpen, termOpenTarget, termRead, termResize, termWrite } from "./api";
 import { findPathLinks } from "./term_links";
 
 const INFO_POLL_MS = 1_500;
@@ -26,6 +27,10 @@ export function TerminalView(props: {
   /** The shell's folder and foreground process, so the space can follow it and save it. */
   onInfo: (info: TermInfo) => void;
   onSplit: (dir: "row" | "col") => void;
+  /** The agent whose process group runs in this pane, if any. */
+  agent?: AgentSession;
+  zoomed?: boolean;
+  onZoom?: () => void;
   onClose: () => void;
   onHeaderPointerDown?: (e: React.PointerEvent) => void;
 }) {
@@ -198,7 +203,7 @@ export function TerminalView(props: {
   }, [id]);
 
   return (
-    <div className="term-pane" data-focused={props.focused || undefined} onMouseDown={props.onFocus}>
+    <div className="term-pane" data-focused={props.focused || undefined} data-waiting={props.agent?.status === "waiting" || undefined} onMouseDown={props.onFocus}>
       <div
         className="term-pane-head"
         data-draggable={props.onHeaderPointerDown ? "true" : undefined}
@@ -207,23 +212,32 @@ export function TerminalView(props: {
           props.onHeaderPointerDown?.(e);
         }}
       >
-        {props.onHeaderPointerDown && (
-          <span className="pane-drag-grip" aria-hidden="true" title="Drag to rearrange pane">
-            ⋮⋮
-          </span>
-        )}
-        <span className="term-pane-glyph" aria-hidden="true">
-          ›_
+        <span className="term-pane-dot" data-state={props.agent?.status} aria-hidden="true" />
+        <span className="term-pane-cmd">{props.agent ? "claude" : info?.command || "shell"}</span>
+        <span className="term-pane-cwd">
+          {props.agent && props.agent.status !== "idle"
+            ? `${props.agent.status === "waiting" ? "waiting" : "working"} ${duration(Date.now() - props.agent.status_since_ms)}`
+            : (info?.cwd || props.cwd).replace(/^\/(Users|home)\/[^/]+/, "~")}
         </span>
-        <span className="term-pane-cmd">{info?.command || "shell"}</span>
-        <span className="term-pane-cwd">{info?.cwd || props.cwd}</span>
         <span className="term-pane-tools">
-          <button type="button" className="refresh-btn" title="Split right (⌘D)" aria-label="Split right" onClick={() => props.onSplit("row")}>
+          <button type="button" className="refresh-btn term-pane-split" title="Split right (⌘D)" aria-label="Split right" onClick={() => props.onSplit("row")}>
             ◧
           </button>
-          <button type="button" className="refresh-btn" title="Split down (⇧⌘D)" aria-label="Split down" onClick={() => props.onSplit("col")}>
+          <button type="button" className="refresh-btn term-pane-split" title="Split down (⇧⌘D)" aria-label="Split down" onClick={() => props.onSplit("col")}>
             ⬒
           </button>
+          {props.onZoom && (
+            <button
+              type="button"
+              className="refresh-btn"
+              aria-pressed={props.zoomed}
+              title={props.zoomed ? "Restore panes (⇧⌘↩)" : "Zoom pane (⇧⌘↩)"}
+              aria-label={props.zoomed ? "Restore panes" : "Zoom pane"}
+              onClick={props.onZoom}
+            >
+              {props.zoomed ? "⤡" : "⤢"}
+            </button>
+          )}
           <button type="button" className="refresh-btn" title="Close pane" aria-label="Close pane" onClick={props.onClose}>
             ×
           </button>

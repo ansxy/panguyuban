@@ -1830,6 +1830,7 @@ export function App(): React.JSX.Element {
             <SidebarSpaces
               spaces={spaces}
               inTerminal={section === "terminal"}
+              collapsed={layout.sidebarCollapsed}
               hoverSpaceId={spaceDrag.drag?.hoverSpaceId}
               dragging={Boolean(spaceDrag.drag)}
               onOpen={openSpace}
@@ -2545,7 +2546,7 @@ type Layout = {
 };
 
 const DEFAULT_LAYOUT: Layout = {
-  sidebarCollapsed: false,
+  sidebarCollapsed: true, // terminal-first: new users start with the 56px rail
   buildCollapsed: false,
   detailFocused: false,
   sidebarWidth: 224,

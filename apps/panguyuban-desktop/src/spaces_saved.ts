@@ -203,3 +203,10 @@ export function sessionNames(spaces: Space[]): Set<string> {
   spaces.forEach((s) => s.tabs.forEach((t) => walk(t.root)));
   return out;
 }
+
+/** Two-letter rail label: first letters of the first two words (split on / - _ space), else the first two letters. */
+export function spaceInitials(name: string): string {
+  const words = name.split(/[/\-_\s]+/).filter(Boolean);
+  const out = words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? name).slice(0, 2);
+  return (out || "~").toLowerCase();
+}

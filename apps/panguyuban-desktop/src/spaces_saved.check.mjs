@@ -103,3 +103,10 @@ const parsed = parseSaved(JSON.stringify({ spaces: [space({ dir: "row", a: { pan
 assert.equal(parsed.spaces[0].tabs[0].root.a.session, SN);
 assert.equal(parsed.spaces[0].tabs[0].root.b.session, undefined);
 assert.equal("session" in parsed.spaces[0].tabs[0].root.b, false);
+
+import { spaceInitials } from "./spaces_saved.ts";
+assert.equal(spaceInitials("acme/backend"), "ab");
+assert.equal(spaceInitials("web-dashboard"), "wd");
+assert.equal(spaceInitials("backend"), "ba");
+assert.equal(spaceInitials("x"), "x");
+assert.equal(spaceInitials(""), "~");

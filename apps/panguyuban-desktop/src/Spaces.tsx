@@ -18,6 +18,7 @@ import {
   parseSaved,
   sessionNames,
   snapshot,
+  spaceInitials,
   type Space,
   type SpaceViewSection,
   splitLeafAtEdge,
@@ -644,6 +645,8 @@ export function SpaceDragGhost({ drag }: { drag: SpaceDragState | null }) {
 export function SidebarSpaces(props: {
   spaces: SpacesState;
   inTerminal?: boolean;
+  /** The 56px rail: one initials tile per space. */
+  collapsed?: boolean;
   hoverSpaceId?: string | null;
   dragging?: boolean;
   onOpen: (id: string) => void;
@@ -656,6 +659,39 @@ export function SidebarSpaces(props: {
     const t = setTimeout(() => setConfirmId(null), 4000);
     return () => clearTimeout(t);
   }, [confirmId]);
+  if (props.collapsed) {
+    return (
+      <nav className="rail-spaces" aria-label="Spaces">
+        {spaces.list.map((space) => {
+          const name = spaceName(spaces.cwdOf(space));
+          const statuses = spaces.agentsOf(space).map((a) => a.session.status);
+          const state = statuses.includes("waiting") ? "waiting" : statuses.includes("busy") ? "busy" : undefined;
+          const selected = space.id === spaces.active?.id;
+          return (
+            <button
+              key={space.id}
+              type="button"
+              className="rail-tile"
+              data-space-drop={space.id}
+              data-current={(props.inTerminal && selected) || undefined}
+              data-selected-space={selected || undefined}
+              data-drop-hover={props.hoverSpaceId === space.id || undefined}
+              data-state={state}
+              aria-current={props.inTerminal && selected ? "page" : undefined}
+              aria-label={state ? `${name}, an agent is ${state === "waiting" ? "waiting on you" : "working"}` : name}
+              title={name}
+              onClick={() => props.onOpen(space.id)}
+            >
+              {spaceInitials(name)}
+            </button>
+          );
+        })}
+        <button type="button" className="rail-tile rail-tile--add" aria-label="New space" title="New space" onClick={spaces.add}>
+          <Icon name="plus" size={14} />
+        </button>
+      </nav>
+    );
+  }
   return (
     <nav className="sidebar-group sidebar-group--spaces" aria-label="Spaces">
       <div className="nav-group-head">
@@ -784,12 +820,36 @@ export function TerminalStages(props: {
   onPopOutSection: (section: SpaceViewSection) => void;
 }) {
   const { spaces, drag } = props;
+  // In-memory zoom: tab id -> zoomed pane. Others stay mounted (display:none) so shells and xterm survive.
+  const [zoomed, setZoomed] = useState<Record<string, string | undefined>>({});
+  const toggleZoom = (tabId: string, pane: string) =>
+    setZoomed((z) => ({ ...z, [tabId]: z[tabId] === pane ? undefined : pane }));
+  const toggleRef = useRef<() => void>(() => {});
+  toggleRef.current = () => {
+    const tab = spaces.currentTab;
+    if (tab && layoutPanes(tab.root).length > 1) toggleZoom(tab.id, tab.focused);
+  };
+  // Cmd+Shift+Enter (Ctrl+Shift+Enter elsewhere) while focus is inside the visible stage; captured before xterm.
+  useEffect(() => {
+    const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Enter" || !e.shiftKey || e.altKey || (isMac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey)) return;
+      if (!(e.target as HTMLElement | null)?.closest?.(".term-stage:not([hidden])")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      toggleRef.current();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
   return (
     <>
-      {spaces.list.flatMap((space) =>
-        space.tabs.map((tab) => {
+      {spaces.list.flatMap((space) => {
+        const agents = spaces.agentsOf(space);
+        return space.tabs.map((tab) => {
           const visible = props.shown && space.id === spaces.active?.id && tab.id === spaces.currentTab?.id;
           const panes = layoutPanes(tab.root).sort(([a], [b]) => a.pane.localeCompare(b.pane));
+          const zoomPane = panes.length > 1 && panes.some(([l]) => l.pane === zoomed[tab.id]) ? zoomed[tab.id] : undefined;
           return (
             <main key={tab.id} className="main-stage term-stage" hidden={!visible}>
               {panes.map(([leaf, r]) => {
@@ -803,7 +863,12 @@ export function TerminalStages(props: {
                   <div
                     key={leaf.pane}
                     className="term-slot"
-                    style={{ left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%` }}
+                    hidden={Boolean(zoomPane) && zoomPane !== leaf.pane}
+                    style={
+                      zoomPane === leaf.pane
+                        ? { left: 0, top: 0, width: "100%", height: "100%", zIndex: 3 }
+                        : { left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%` }
+                    }
                   >
                     {isViewLeaf(leaf) ? (
                       <SpaceViewPane
@@ -841,6 +906,9 @@ export function TerminalStages(props: {
                         onFocus={() => spaces.focusPane(space.id, tab.id, leaf.pane)}
                         onInfo={(info) => spaces.reportInfo(leaf.pane, info)}
                         onSplit={(dir) => spaces.split(space.id, tab.id, leaf.pane, dir)}
+                        agent={agents.find((a) => a.pane === leaf.pane)?.session}
+                        zoomed={zoomPane === leaf.pane}
+                        onZoom={panes.length > 1 ? () => toggleZoom(tab.id, leaf.pane) : undefined}
                         onClose={() => spaces.closePane(space.id, tab.id, leaf.pane)}
                         onHeaderPointerDown={(e) =>
                           props.onStartPaneDrag(
@@ -876,7 +944,7 @@ export function TerminalStages(props: {
                   </div>
                 );
               })}
-              {layoutSplits(tab.root).map(([path, split, r]) => (
+              {!zoomPane && layoutSplits(tab.root).map(([path, split, r]) => (
                 <PaneDivider
                   key={path}
                   split={split}
@@ -886,8 +954,8 @@ export function TerminalStages(props: {
               ))}
             </main>
           );
-        })
-      )}
+        });
+      })}
     </>
   );
 }

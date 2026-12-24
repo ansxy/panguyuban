@@ -2028,7 +2028,7 @@ html[data-resizing] .workspace-grid {
   white-space: nowrap;
   overflow-x: auto;
   flex: none;
-  height: 44px;
+  height: 40px;
   padding: 0 var(--space-sm);
   border-bottom: var(--rule-hair) solid var(--color-rule);
   font-size: 0.8125rem;
@@ -2242,7 +2242,8 @@ html[data-resizing="row"] {
   display: flex;
   align-items: center;
   gap: var(--space-xs);
-  padding: var(--space-2xs) var(--space-xs) var(--space-2xs) var(--space-sm);
+  height: 28px;
+  padding: 0 var(--space-xs) 0 var(--space-sm);
   border-bottom: var(--rule-hair) solid var(--color-rule);
   font-size: var(--text-xs);
   white-space: nowrap;
@@ -7529,3 +7530,81 @@ html[data-space-dragging] * {
     grid-template-columns: 200px 220px minmax(0, 1fr);
   }
 }
+
+/* --- Tarum today queue --- */
+.overview .pane-header h1.today-hero { font-size: 40px; font-weight: 700; letter-spacing: var(--tracking-display); text-wrap: nowrap; line-height: 1.05; }
+.today-hero[data-muted] { color: var(--color-muted); }
+.today-queue, .today-working { padding: var(--space-md) var(--space-lg); background: var(--color-paper); }
+.today-queue { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: var(--space-md, 16px); }
+.today-card { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md, 16px); padding: var(--space-md, 16px); background: var(--color-paper-2); border-radius: var(--radius-card); border-left: 3px solid var(--color-attention); }
+.today-card-text { display: flex; flex-direction: column; min-width: 0; }
+.today-card-text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.today-meta { color: var(--color-muted, var(--color-ink-2, inherit)); font-size: var(--text-sm, 13px); }
+.today-working-title { font-size: var(--text-sm, 13px); letter-spacing: 0; margin-bottom: var(--space-xs, 6px); opacity: .7; }
+.today-working ul { list-style: none; margin: 0; padding: 0; }
+.today-working button { display: flex; align-items: center; gap: var(--space-sm, 10px); width: 100%; padding: 6px 0; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.today-working button:hover .today-working-name { text-decoration: underline; }
+.today-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--color-accent); flex: none; }
+.today-working-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* --- Tarum rail and panes --- */
+.app-shell[data-sidebar-collapsed] .sidebar-group--spaces { display: none; }
+.rail-spaces {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-xs);
+  margin-top: var(--space-xs);
+  padding: var(--space-sm) 0 var(--space-xs);
+  border-top: var(--rule-hair) solid var(--color-rule);
+}
+.rail-tile {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--color-ink-2);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+.rail-tile:hover { background: var(--color-paper-2); }
+.rail-tile[data-selected-space] { background: var(--color-accent-soft); color: var(--color-accent); }
+.rail-tile[data-drop-hover] { outline: 1.5px dashed var(--color-accent); }
+.rail-tile:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+.rail-tile--add { border: var(--rule-hair) dashed var(--color-rule-2); color: var(--color-muted); }
+.rail-tile[data-state]::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+.rail-tile[data-state="waiting"]::after { background: var(--color-attention); animation: rail-pulse 2s ease-in-out infinite; }
+.rail-tile[data-state="busy"]::after { border: 2px solid var(--color-accent); }
+@keyframes rail-pulse { 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .rail-tile[data-state="waiting"]::after { animation: none; } }
+
+.term-pane-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--color-rule-2); }
+.term-pane[data-focused] .term-pane-dot { background: var(--color-muted); }
+.term-pane-dot[data-state="waiting"] { background: var(--color-attention) !important; }
+.term-pane-dot[data-state="busy"] { background: var(--color-accent) !important; }
+.term-pane-split { opacity: 0; }
+.term-pane-head:hover .term-pane-split,
+.term-pane-head:focus-within .term-pane-split { opacity: 1; }
+.term-pane[data-waiting] { position: relative; }
+.term-pane[data-waiting]::after { content: ""; position: absolute; inset: 0; box-shadow: inset 0 0 0 1.5px var(--color-attention); pointer-events: none; }
+/* Rail keeps the logo only: the wordmark text is hidden by zero font size. */
+.app-shell[data-sidebar-collapsed] .sidebar-head { flex-direction: column; height: auto; padding: var(--space-sm) 0 var(--space-xs); gap: var(--space-xs); }
+.app-shell[data-sidebar-collapsed] .sidebar-head .wordmark { position: static; width: auto; height: auto; overflow: visible; clip-path: none; font-size: 0; }
+.term-pane[data-waiting] .term-pane-head { background: var(--color-attention-soft); }
+.term-pane[data-waiting] .term-pane-head :is(.term-pane-cmd, .term-pane-cwd, .refresh-btn) { color: var(--color-attention-ink); }
