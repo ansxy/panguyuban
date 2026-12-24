@@ -970,41 +970,6 @@ export function AgentFooter(props: {
   );
 }
 
-/** Claude and Antigravity limits at a glance, pinned at the foot of the workbench explorer. */
-export function LimitsPanel({ agents }: { agents: AgentsState }) {
-  const now = useNow(30_000);
-  if (!agents.usage.length) return null;
-  return (
-    <section className="limits-panel" aria-label="Agent limits">
-      {agents.usage.map((report) => {
-        const preset = presetFor(report.harness, agents.presets);
-        const label = report.harness === "claude" ? "Claude" : "Antigravity";
-        const groups = report.quota?.groups ?? [];
-        // One row per model group when the harness reports several (Antigravity), else the harness itself.
-        const rows = groups.length > 1
-          ? groups.map((g) => ({ name: g.name, five: g.five_hour, week: g.week }))
-          : [{ name: "", ...headlineQuota(report.quota) }];
-        return (
-          <div key={report.harness} className="limits-harness">
-            <h3 className="limits-title">
-              <HarnessIcon harness={report.harness} size={13} />
-              {label}
-              <span className="limits-source">{report.quota ? "/usage" : preset.name}</span>
-            </h3>
-            {rows.map((row) => (
-              <div key={row.name} className="limits-group">
-                {row.name && <div className="limits-group-name">{row.name}</div>}
-                <Meter label="5 hours" window={report.five_hour} quota={row.five} limit={preset.fiveHour} resetAfterMs={FIVE_HOUR_MS} now={now} />
-                <Meter label="Week" window={report.week} quota={row.week} limit={preset.week} resetAfterMs={WEEK_MS} now={now} />
-              </div>
-            ))}
-          </div>
-        );
-      })}
-    </section>
-  );
-}
-
 function Meter(props: {
   label: string;
   window: TokenWindow;

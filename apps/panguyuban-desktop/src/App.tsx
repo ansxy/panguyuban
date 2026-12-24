@@ -22,7 +22,7 @@ import {
   WorkspaceConfig,
 } from "./api";
 import { BackRow, DiffFiles, FilterTabs, Icon, type IconName, Logo, MoreActions } from "./ui";
-import { AgentFooter, AgentsView, LimitsPanel, shortPath, STATUS, useAgents } from "./Agents";
+import { AgentFooter, AgentsView, shortPath, STATUS, useAgents } from "./Agents";
 import { BotsView, useBots } from "./Bots";
 import { RuntimeView, useRuntime } from "./Runtime";
 import { BuilderView, canTeamReview, startTeamReview, useBuilder } from "./Builder";
@@ -2221,7 +2221,6 @@ export function App(): React.JSX.Element {
             ) : (
               renderExplorer()
             )}
-            {isDev && features.agents && <LimitsPanel agents={agents} />}
           </aside>
         )}
 

@@ -637,8 +637,7 @@
   background: var(--color-paper-2);
 }
 .proto .story-item[data-current] {
-  border-color: color-mix(in srgb, var(--color-accent) 55%, var(--color-rule));
-  box-shadow: inset 2px 0 0 var(--color-accent);
+  background: color-mix(in oklab, var(--color-paper-2), var(--color-ink) 7%);
 }
 .proto .story-item .record-top {
   justify-content: flex-start;
