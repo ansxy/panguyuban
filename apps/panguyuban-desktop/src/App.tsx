@@ -454,7 +454,11 @@ export function App(): React.JSX.Element {
         })
       : "";
 
+  // Which side Cmd+W / Cmd+D mean while a hub is docked beside the terminals (see the key handler).
+  const activeSide = useRef<"dock" | "term">("term");
+
   function handleMenuSelect(nextSection: SectionKey, view?: PrView): void {
+    activeSide.current = nextSection === "terminal" ? "term" : "dock";
     setSection(nextSection);
     if (view) setPrView(view);
     if (dashboard) setDataState("full");
@@ -465,6 +469,7 @@ export function App(): React.JSX.Element {
   /** Brings the terminals back on screen without closing the docked hub (unless it covers them). */
   function showTerminals(): void {
     if (!isDev) return;
+    activeSide.current = "term";
     if (wb.dockMax) setWb({ dockMax: false });
     if (section === "settings") setSection("terminal");
   }
@@ -506,7 +511,6 @@ export function App(): React.JSX.Element {
   // ⇧⌘U jump to the agent waiting on you.
   // Other OS: Ctrl+Shift+ the same keys (E splits down), since plain Ctrl+D/W/B belong to the shell.
   // Captured before xterm sees them. Close Window is ⇧⌘W in the app menu, so ⌘W never closes the app.
-  const activeSide = useRef<"dock" | "term">("term");
   useEffect(() => {
     const mark = (e: Event) => {
       const el = e.target as HTMLElement | null;
