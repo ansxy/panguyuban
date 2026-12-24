@@ -1,0 +1,453 @@
+/* Panel-native layouts: agents hubs. Owned by one redesign agent; see PANEL.md. */
+
+/*
+ * List + detail hubs (Agents › Sessions/Teams/Roster, Bots, Runtime).
+ * Their detail pane carries data-drill="open|closed". The unnamed container queries
+ * measure the nearest container: the dock, or a Space view pane.
+ * Breakpoints: narrow < 560px, panel 560–900px, wide > 900px.
+ */
+
+/* Status filters are small chips at every width: they filter, they are not a second tab row. */
+#agent-list > .filter-tabs,
+#runtime-list > .filter-tabs {
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+#agent-list > .filter-tabs .filter-tab,
+#runtime-list > .filter-tabs .filter-tab {
+  height: 24px;
+  padding: 0 10px;
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+}
+#agent-list > .filter-tabs .filter-tab[aria-pressed="true"],
+#runtime-list > .filter-tabs .filter-tab[aria-pressed="true"] {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  box-shadow: none;
+}
+#agent-list > .filter-tabs .filter-tab .measured,
+#runtime-list > .filter-tabs .filter-tab .measured {
+  font-size: 11px;
+}
+
+/* Usage card head: harness switch on the left, plan picker on the right, never truncated. */
+.usage-head .filter-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.usage-head .usage-preset {
+  flex: none;
+}
+
+/* Roster harness rows: body-size labels, not headings. */
+.roster-target-row .criterion {
+  font-size: 13px;
+}
+
+/* The back row only exists while list and detail take turns. */
+.drill-back {
+  display: none;
+}
+
+@container (max-width: 899px) {
+  .main-stage:has(> .pane--detail[data-drill]) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  /* Beats the "Expand detail" focus rule: here the list is the landing page. */
+  .main-stage:has(> .pane--detail[data-drill]) > .pane--list {
+    display: flex;
+  }
+  .main-stage:has(> .pane--detail[data-drill="open"]) > .pane--list,
+  .main-stage:has(> .pane--detail[data-drill]) > .pane--detail[data-drill="closed"] {
+    display: none;
+  }
+  .main-stage:has(> .pane--detail[data-drill]) .pane--list > .splitter,
+  .main-stage:has(> .pane--detail[data-drill]) .pane--detail .collapse-btn[aria-pressed] {
+    display: none;
+  }
+
+  .main-stage:has(> .pane--detail[data-drill]) > .pane {
+    padding: var(--space-sm) var(--space-md) var(--space-md);
+    gap: var(--space-sm);
+  }
+
+  .drill-back {
+    position: sticky;
+    top: calc(-1 * var(--space-sm));
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    margin: calc(-1 * var(--space-sm)) calc(-1 * var(--space-md)) 0;
+    padding: 0 var(--space-md);
+    border: 0;
+    border-bottom: var(--rule-hair) solid var(--color-rule);
+    background: var(--color-paper-3);
+    color: var(--color-ink-2);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .drill-back > span {
+    font-size: 17px;
+    line-height: 1;
+    color: var(--color-muted);
+  }
+  .drill-back:hover {
+    color: var(--color-ink);
+  }
+  .drill-back:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: -2px;
+  }
+
+  /* Compact heading row: the dock header already names the hub. */
+  .main-stage:has(> .pane--detail[data-drill]) .pane-header {
+    min-height: 32px;
+    padding-bottom: var(--space-xs);
+  }
+  .main-stage:has(> .pane--detail[data-drill]) .pane-header :is(h1, h2) {
+    max-width: none;
+    overflow: hidden;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0;
+    line-height: 1.3;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow-wrap: normal;
+    word-break: keep-all;
+  }
+  .main-stage:has(> .pane--detail[data-drill]) .ticket-title,
+  .main-stage:has(> .pane--detail[data-drill]) .bot-detail-title {
+    max-width: none;
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: 0;
+    line-height: 1.3;
+  }
+
+  .main-stage:has(> .pane--detail[data-drill]) .btn {
+    min-height: 30px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+  .main-stage:has(> .pane--detail[data-drill]) .input-field {
+    min-height: 32px;
+    font-size: 13px;
+  }
+  .main-stage:has(> .pane--detail[data-drill]) .req-subtabs {
+    gap: var(--space-sm);
+    padding: 0 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .main-stage:has(> .pane--detail[data-drill]) .req-subtab {
+    padding: 6px 0;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  .main-stage:has(> .pane--detail[data-drill]) .ticket-row {
+    padding: var(--space-xs) var(--space-sm);
+  }
+  .main-stage:has(> .pane--detail[data-drill]) .agent-empty,
+  .main-stage:has(> .pane--detail[data-drill]) .state-box p {
+    max-width: 60ch;
+    font-size: 13px;
+    line-height: 1.55;
+  }
+  .main-stage:has(> .pane--detail[data-drill]) .state-box {
+    padding: var(--space-md);
+  }
+
+  /* Detail reads name first, then where it runs, then the status band and actions. */
+  .main-stage:has(> .pane--detail[data-drill]) > .pane--detail > .drill-back {
+    order: -3;
+  }
+  .main-stage:has(> .pane--detail[data-drill]) > .pane--detail > .ticket-title {
+    order: -2;
+    margin-top: var(--space-2xs);
+  }
+  .main-stage:has(> .pane--detail[data-drill]) > .pane--detail > .ticket-head {
+    order: -1;
+    margin-top: calc(-1 * var(--space-xs));
+    font-size: 12px;
+  }
+
+  /* Sessions: the usage card stays pinned to the foot of the list, edge to edge. */
+  #agent-list .usage-card {
+    margin: auto calc(-1 * var(--space-md)) calc(-1 * var(--space-md));
+    padding: var(--space-xs) var(--space-md) var(--space-sm);
+  }
+
+  #agent-list .usage-head .filter-tab {
+    padding: 2px 8px;
+    font-size: 12.5px;
+  }
+  #agent-list .usage-preset select {
+    height: 26px;
+  }
+
+  /* Session detail: a slimmer status band, smaller actions. */
+  .main-stage:has(> #agent-list) .agents-band {
+    margin: 0 calc(-1 * var(--space-md));
+    padding: var(--space-xs) var(--space-md);
+    border-top-width: 3px;
+  }
+  .main-stage:has(> #agent-list) .agents-band-label {
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .main-stage:has(> #agent-list) .agents-band-for {
+    font-size: 13px;
+  }
+  .main-stage:has(> #agent-list) .agents-band-actions {
+    gap: 6px;
+  }
+}
+
+@container (max-width: 559px) {
+  .main-stage:has(> #agent-list) .agents-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  /* Subagent rows: state and description on top, type, time and tokens underneath. */
+  .main-stage:has(> #agent-list) .agents-subs li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px var(--space-xs);
+    font-size: 13px;
+  }
+  .main-stage:has(> #agent-list) .agents-sub-state {
+    width: 4.5rem;
+  }
+  .main-stage:has(> #agent-list) .agents-sub-desc {
+    flex: 1 1 calc(100% - 5.5rem);
+  }
+  .main-stage:has(> #agent-list) .agents-sub-type {
+    margin-left: calc(4.5rem + var(--space-xs));
+  }
+}
+
+/* ---------- Agents › Memory: settings-style sections; in the panel the aside sits above its controls ---------- */
+.memory-hub {
+  container: memory / inline-size;
+}
+@container memory (max-width: 899px) {
+  .memory-hub > .pane {
+    padding: var(--space-sm) var(--space-md) var(--space-md);
+    gap: 0;
+  }
+  .memory-hub .pane-header {
+    min-height: 32px;
+    padding-bottom: var(--space-xs);
+    border-bottom: 0;
+  }
+  .memory-hub .pane-header h1 {
+    max-width: none;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0;
+    line-height: 1.3;
+    white-space: nowrap;
+    word-break: keep-all;
+  }
+  .memory-hub .settings-section {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-sm);
+    padding: var(--space-md) 0;
+  }
+  .memory-hub .settings-aside h2 {
+    max-width: none;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 0;
+    line-height: 1.3;
+  }
+  .memory-hub .settings-aside p {
+    max-width: 68ch;
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+  .memory-hub .btn {
+    min-height: 30px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+  .memory-hub textarea.input-field {
+    height: 180px;
+    resize: vertical;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .memory-hub .ticket-row {
+    padding: var(--space-xs) var(--space-sm);
+  }
+}
+
+/* ---------- Toolbox › Utilities: in the panel the tool list is a segmented bar above the tool ---------- */
+@container (max-width: 899px) {
+  .tools-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .tools-sidebar {
+    flex-direction: row;
+    overflow: auto hidden;
+    border-right: 0;
+    border-bottom: var(--rule-hair) solid var(--color-rule);
+    scrollbar-width: none;
+  }
+  .tools-sidebar-head,
+  .tools-sidebar-cat,
+  .tools-nav-desc {
+    display: none;
+  }
+  .tools-sidebar-list,
+  .tools-sidebar-group {
+    flex-direction: row;
+    align-items: center;
+    gap: 2px;
+  }
+  .tools-sidebar-list {
+    gap: var(--space-sm);
+    padding: 6px var(--space-md);
+  }
+  /* A rule between the Data and PDF groups keeps the categories readable without their labels. */
+  .tools-sidebar-group + .tools-sidebar-group {
+    padding-left: var(--space-sm);
+    border-left: var(--rule-hair) solid var(--color-rule);
+  }
+  .tools-nav-btn {
+    width: auto;
+    height: 28px;
+    justify-content: center;
+    padding: 0 10px;
+    border: var(--rule-hair) solid transparent;
+    border-radius: var(--radius-control);
+    white-space: nowrap;
+  }
+  .tools-nav-btn[data-current] {
+    border: var(--rule-hair) solid var(--color-rule-2);
+    color: var(--color-ink);
+  }
+  .tools-nav-label {
+    font-size: 13px;
+  }
+
+  .tool-header {
+    gap: var(--space-xs) var(--space-sm);
+    padding: var(--space-sm) var(--space-md);
+  }
+  .tool-header h1 {
+    font-size: 15px;
+    line-height: 1.3;
+    white-space: nowrap;
+  }
+  .tool-subtitle {
+    font-size: 12px;
+  }
+  .tool-body {
+    gap: var(--space-sm);
+    padding: var(--space-sm) var(--space-md) var(--space-md);
+  }
+  .tools-canvas .btn {
+    min-height: 28px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+  .tools-json-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(180px, 1fr) minmax(180px, 1fr);
+    gap: var(--space-sm);
+    min-height: 0;
+  }
+}
+
+/* ---------- Toolbox › Requests ---------- */
+/* An empty response never spills over the request above it, however short its pane. */
+.req-response.req-empty {
+  justify-content: safe center;
+  overflow: auto;
+}
+
+/* Under 900px (data-narrow, set from the workbench width): the tree is a drawer, request over response. */
+.req-workbench[data-narrow] {
+  position: relative;
+}
+.req-workbench[data-narrow] > .req-sidebar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 6;
+  max-width: 86%;
+  border-right: var(--rule-hair) solid var(--color-rule-2);
+  box-shadow: 8px 0 24px rgb(0 0 0 / 0.35);
+}
+.req-drawer-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  padding: 0;
+  border: 0;
+  background: rgb(0 0 0 / 0.35);
+  cursor: default;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .req-workbench[data-narrow] > .req-sidebar {
+    animation: req-drawer-in var(--dur-micro, 120ms) var(--ease-out, ease-out);
+  }
+}
+@keyframes req-drawer-in {
+  from { transform: translateX(-12px); opacity: 0; }
+}
+
+.req-workbench[data-narrow] .req-line {
+  gap: 6px;
+  padding: var(--space-xs) var(--space-sm);
+}
+.req-workbench[data-narrow] .req-target {
+  flex: 1 1 240px;
+}
+.req-workbench[data-narrow] .req-target :is(select, input, .req-url-var) {
+  min-height: 34px;
+}
+.req-workbench[data-narrow] :is(.req-send, .req-bar-btn) {
+  min-height: 34px;
+  min-width: 0;
+  padding: 0 12px;
+  font-size: 13px;
+}
+.req-workbench[data-narrow] .req-send {
+  min-width: 64px;
+}
+.req-workbench[data-narrow] .req-subtabs {
+  gap: var(--space-sm);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.req-workbench[data-narrow] .req-subtab {
+  font-size: 13px;
+  white-space: nowrap;
+}
+.req-workbench[data-narrow] .req-empty {
+  padding: var(--space-md);
+  font-size: 12.5px;
+}
+.req-workbench[data-narrow] .req-shortcuts {
+  gap: 6px var(--space-md);
+}
+@container (max-width: 559px) {
+  /* Only Send shares the row with the URL; Save and cURL drop to a slim second row. */
+  .req-workbench[data-narrow] .req-target {
+    flex-basis: calc(100% - 78px);
+  }
+  .req-workbench[data-narrow] .req-bar-btn {
+    min-height: 28px;
+  }
+}

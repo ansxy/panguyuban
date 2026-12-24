@@ -234,8 +234,8 @@ function DesignBoard({
   return (
     <div className="design-view">
       <div className="design-bar">
-        <label>
-          Prototype{" "}
+        <label className="design-pick">
+          <span>Prototype</span>
           <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
             {withDesign.length === 0 && <option value="">Sample (no prototypes yet)</option>}
             {withDesign.map((p) => (
@@ -254,7 +254,8 @@ function DesignBoard({
           </button>
         </div>
         <details className="design-diagram">
-          <summary>Add flow diagram</summary>
+          <summary title="Add flow diagram"><span className="design-diagram-label">Add flow diagram</span></summary>
+          <div className="design-diagram-pop">
           <label className="field-group">
             <span className="field-label">Diagram text (Mermaid)</span>
             <textarea
@@ -273,6 +274,7 @@ function DesignBoard({
               {error}
             </span>
           )}
+          </div>
         </details>
       </div>
       {!project && (

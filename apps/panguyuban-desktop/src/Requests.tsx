@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { pickLocalPath } from "./api";
 import { Dialog, ReqResizer, VarInput, VarTextarea } from "./RequestsControls";
 import {
@@ -86,8 +86,23 @@ export function RequestsView({ requests }: { requests: Requests }) {
   const sidebarFilterRef = useRef<HTMLInputElement>(null);
   const panesRef = useRef<HTMLDivElement>(null);
 
+  // Under 900px (a docked panel, a Space pane) the collections tree is a drawer over the editor and
+  // request/response always stack; the saved layout (sidebar shown, side by side) is kept for wide.
+  const [narrow, setNarrow] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const resizeObs = useRef<ResizeObserver | null>(null);
+  const workbenchRef = useCallback((el: HTMLElement | null) => {
+    resizeObs.current?.disconnect();
+    if (!el) return;
+    resizeObs.current = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < 900));
+    resizeObs.current.observe(el);
+  }, []);
+  const sidebarShown = narrow ? drawerOpen : !meta.sidebarCollapsed;
+  const toggleSidebar = narrow ? () => setDrawerOpen((v) => !v) : requests.toggleSidebar;
+  const split = narrow ? "vertical" : meta.splitLayout;
+
   const sidebarWidth = meta.sidebarWidth ?? 268;
-  const splitRatio = meta.splitLayout === "horizontal" ? (meta.splitRatioH ?? 50) : (meta.splitRatioV ?? 50);
+  const splitRatio = split === "horizontal" ? (meta.splitRatioH ?? 50) : (meta.splitRatioV ?? 50);
   const examplesListWidth = meta.examplesListWidth ?? 200;
 
   useEffect(() => {
@@ -109,6 +124,17 @@ export function RequestsView({ requests }: { requests: Requests }) {
   }, [showImportMenu]);
 
   const folderTargets = useMemo(() => collectFolderTargets(workspace), [workspace]);
+
+  // The drawer closes once a request opens from it, or on Escape (unless a dialog owns Escape).
+  useEffect(() => setDrawerOpen(false), [currentTab?.id]);
+  useEffect(() => {
+    if (!narrow || !drawerOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape" && !document.querySelector('.req-modal-backdrop [role="dialog"]')) setDrawerOpen(false);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [narrow, drawerOpen]);
 
   // Global keyboard shortcuts scoped to RequestsView
   useEffect(() => {
@@ -140,14 +166,14 @@ export function RequestsView({ requests }: { requests: Requests }) {
         const tag = el?.tagName;
         if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && !el?.isContentEditable && el?.getAttribute("role") !== "textbox") {
           e.preventDefault();
-          if (meta.sidebarCollapsed) requests.toggleSidebar();
+          if (!sidebarShown) toggleSidebar();
           window.setTimeout(() => sidebarFilterRef.current?.focus(), 0);
         }
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [currentTab, folderTargets, meta.sidebarCollapsed, requests, pending, draft?.url, showQuickJump]);
+  }, [currentTab, folderTargets, sidebarShown, toggleSidebar, requests, pending, draft?.url, showQuickJump]);
 
   const varMap = useMemo<VarMap>(
     () => buildVariableMap(activeEnv, currentContext.collection?.variables ?? [], envsDoc.globals),
@@ -245,11 +271,12 @@ export function RequestsView({ requests }: { requests: Requests }) {
         <button
           type="button"
           className="tab-add"
-          title={meta.sidebarCollapsed ? "Show collections sidebar" : "Hide collections sidebar"}
+          title={sidebarShown ? "Hide collections sidebar" : "Show collections sidebar"}
           aria-label="Toggle collections sidebar"
-          onClick={requests.toggleSidebar}
+          aria-expanded={sidebarShown}
+          onClick={toggleSidebar}
         >
-          {meta.sidebarCollapsed ? "▸" : "◂"}
+          {sidebarShown ? "◂" : "▸"}
         </button>
 
         <div className="req-tabs-scroll">
@@ -322,14 +349,16 @@ export function RequestsView({ requests }: { requests: Requests }) {
           ⌘K
         </button>
 
-        <button
-          type="button"
-          className="tab-add tab-toggle"
-          title={meta.splitLayout === "vertical" ? "Switch to side-by-side layout" : "Switch to top/bottom layout"}
-          onClick={requests.toggleSplitLayout}
-        >
-          {meta.splitLayout === "vertical" ? "◫" : "⊟"}
-        </button>
+        {!narrow && (
+          <button
+            type="button"
+            className="tab-add tab-toggle"
+            title={meta.splitLayout === "vertical" ? "Switch to side-by-side layout" : "Switch to top/bottom layout"}
+            onClick={requests.toggleSplitLayout}
+          >
+            {meta.splitLayout === "vertical" ? "◫" : "⊟"}
+          </button>
+        )}
 
         <div
           className="req-env-switcher"
@@ -447,8 +476,20 @@ export function RequestsView({ requests }: { requests: Requests }) {
         />
       </div>
 
-      <main className="main-stage main-stage--single req-workbench">
-        {!meta.sidebarCollapsed && (
+      <main ref={workbenchRef} className="main-stage main-stage--single req-workbench" data-narrow={narrow || undefined}>
+        {sidebarShown && narrow && (
+          <>
+            <button
+              type="button"
+              className="req-drawer-scrim"
+              aria-label="Close collections sidebar"
+              tabIndex={-1}
+              onClick={() => setDrawerOpen(false)}
+            />
+            <RequestsSidebar requests={requests} filterInputRef={sidebarFilterRef} width={Math.min(sidebarWidth, 320)} />
+          </>
+        )}
+        {sidebarShown && !narrow && (
           <>
             <RequestsSidebar requests={requests} filterInputRef={sidebarFilterRef} width={sidebarWidth} />
             <ReqResizer
@@ -463,7 +504,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
           </>
         )}
 
-        <section className="req-stage" data-split={meta.splitLayout} aria-label="HTTP request">
+        <section className="req-stage" data-split={split} aria-label="HTTP request">
           {activeEnv?.isProtected && (
             <div className="req-protected-banner">
               <strong>⚑ Protected environment: {activeEnv.name}</strong>
@@ -493,7 +534,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
             </div>
           )}
 
-          <div className="req-panes" ref={panesRef} data-split={meta.splitLayout}>
+          <div className="req-panes" ref={panesRef} data-split={split}>
             <form
               className="req-request"
               style={{ flexBasis: `${splitRatio}%` }}
@@ -715,7 +756,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
             </form>
 
             <ReqResizer
-              orientation={meta.splitLayout === "horizontal" ? "vertical" : "horizontal"}
+              orientation={split === "horizontal" ? "vertical" : "horizontal"}
               label="Resize request and response panes"
               value={splitRatio}
               min={15}
@@ -724,7 +765,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
               containerRef={panesRef}
               onChange={(next) =>
                 requests.updateLayout(
-                  meta.splitLayout === "horizontal" ? { splitRatioH: next } : { splitRatioV: next }
+                  split === "horizontal" ? { splitRatioH: next } : { splitRatioV: next }
                 )
               }
             />

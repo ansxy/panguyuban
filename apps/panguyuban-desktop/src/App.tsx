@@ -21,7 +21,7 @@ import {
   type TicketStatus,
   WorkspaceConfig,
 } from "./api";
-import { DiffFiles, FilterTabs, Icon, type IconName, Logo } from "./ui";
+import { BackRow, DiffFiles, FilterTabs, Icon, type IconName, Logo, MoreActions } from "./ui";
 import { AgentFooter, AgentsView, LimitsPanel, shortPath, STATUS, useAgents } from "./Agents";
 import { BotsView, useBots } from "./Bots";
 import { RuntimeView, useRuntime } from "./Runtime";
@@ -179,8 +179,19 @@ export function App(): React.JSX.Element {
   const [prView, setPrView] = useState<PrView>("all");
   const [dataState, setDataState] = useState<DataState>("loading");
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
-  const [selectedTicketKey, setSelectedTicketKey] = useState<string>("");
-  const [selectedPrKey, setSelectedPrKey] = useState<string>("");
+  const [selectedTicketKey, pickTicketKey] = useState<string>("");
+  const [selectedPrKey, pickPrKey] = useState<string>("");
+  // Narrow panel: list and detail are one column; opening an item drills in, the back row returns to the list.
+  const [ticketDrill, setTicketDrill] = useState(false);
+  const [prDrill, setPrDrill] = useState(false);
+  function setSelectedTicketKey(key: string): void {
+    pickTicketKey(key);
+    setTicketDrill(true);
+  }
+  function setSelectedPrKey(key: string): void {
+    pickPrKey(key);
+    setPrDrill(true);
+  }
   const [ticketFilter, setTicketFilter] = useState<string>("");
   const [prFilter, setPrFilter] = useState<string>("");
   const [actionStatus, setActionStatus] = useState<string>("");
@@ -954,7 +965,7 @@ export function App(): React.JSX.Element {
           {(dataState === "empty" ||
               (dataState === "full" &&
                 ((viewSection === "tickets" && tickets.length === 0) || (viewSection === "git" && prs.length === 0)))) && (
-            <main className="main-stage main-stage--single">
+            <main className="main-stage main-stage--single work-stage">
               <section className="pane">
                 {(viewSection === "tickets" || viewSection === "git") && (
                   <div className="pane-header">
@@ -1025,7 +1036,7 @@ export function App(): React.JSX.Element {
           )}
 
           {dataState === "full" && viewSection === "tickets" && tickets.length > 0 && (
-            <main className="main-stage" data-focus={layout.detailFocused || undefined}>
+            <main className="main-stage work-stage" data-focus={layout.detailFocused || undefined} data-drill={ticketDrill || undefined}>
               <section id="ticket-list" className="pane pane--list" aria-label="Ticket queue">
                 <Splitter
                   label="Resize list"
@@ -1137,6 +1148,7 @@ export function App(): React.JSX.Element {
 
               {!activeTicket ? (
                 <section className="pane pane--detail ticket-detail" aria-label="Selected ticket">
+                  <BackRow label="Tickets" onBack={() => setTicketDrill(false)} />
                   <div className="state-box">
                     <h2>No ticket selected</h2>
                     <p className="lead">Nothing matches the current filter.</p>
@@ -1147,6 +1159,7 @@ export function App(): React.JSX.Element {
                 className="pane pane--detail ticket-detail"
                 aria-label="Selected ticket"
               >
+                <BackRow label="Tickets" onBack={() => setTicketDrill(false)} />
                 <div className="ticket-head">
                   <span className="measured-ink">{activeTicket.key}</span>
                   <div className="pane-tools">
@@ -1156,7 +1169,7 @@ export function App(): React.JSX.Element {
                       onMove={(status) => handleMoveTicket(activeTicket.key, status)}
                     />
                     {activeTicket.url && (
-                      <a href={activeTicket.url} target="_blank" rel="noreferrer" className="btn">
+                      <a href={activeTicket.url} target="_blank" rel="noreferrer" className="btn btn--sm">
                         Open in browser
                       </a>
                     )}
@@ -1165,10 +1178,21 @@ export function App(): React.JSX.Element {
                 </div>
                 <h2 className="ticket-title">{activeTicket.title}</h2>
 
+                {stepIndex >= 0 && (
+                  <p className="ticket-track-label" aria-hidden="true">
+                    Step {stepIndex + 1} of {TICKET_STEPS.length} · <strong>{TICKET_STEPS[stepIndex].label}</strong>
+                    {isDev && linkedPrForTicket && (
+                      <span className="ticket-track-pr" data-failing={ciFailing || undefined}>
+                        #{linkedPrForTicket.number} {formatCiState(linkedPrForTicket)}
+                      </span>
+                    )}
+                  </p>
+                )}
                 <ol className="ticket-track" aria-label="Ticket progress">
                   {TICKET_STEPS.map((step, idx) => (
                     <li
                       key={step.state}
+                      title={step.label}
                       data-step={idx < stepIndex ? "past" : idx === stepIndex ? "current" : "later"}
                       aria-current={idx === stepIndex ? "step" : undefined}
                     >
@@ -1187,39 +1211,6 @@ export function App(): React.JSX.Element {
                 {activeTicket.state === "Cancelled" && (
                   <p className="ticket-cancelled">Cancelled</p>
                 )}
-
-                <div className="ticket-body">
-                  <TicketDescription
-                    text={activeTicket.description}
-                    ticketUrl={activeTicket.url}
-                  />
-                  <dl className="ticket-facts">
-                    <div>
-                      <dt>Assignee</dt>
-                      <dd>{activeTicket.assignee ?? "Unassigned"}</dd>
-                    </div>
-                    <div>
-                      <dt>Priority</dt>
-                      <dd>{activeTicket.priority ? humanize(activeTicket.priority) : "None"}</dd>
-                    </div>
-                    {updatedAt && (
-                      <div>
-                        <dt>Updated</dt>
-                        <dd>{updatedAt}</dd>
-                      </div>
-                    )}
-                    {isDev && (
-                    <div>
-                      <dt>Pull request</dt>
-                      <dd>
-                        {linkedPrForTicket
-                          ? `#${linkedPrForTicket.number} ${formatCiState(linkedPrForTicket)}`
-                          : "None yet"}
-                      </dd>
-                    </div>
-                    )}
-                  </dl>
-                </div>
 
                 {isDev && (
                 <div className="ticket-folders" aria-label="Project folders">
@@ -1297,6 +1288,7 @@ export function App(): React.JSX.Element {
                     >
                       Copy context
                     </button>
+                    <MoreActions>
                     <button
                       type="button"
                       className="btn"
@@ -1325,6 +1317,7 @@ export function App(): React.JSX.Element {
                         Open pull requests
                       </button>
                     )}
+                    </MoreActions>
                   </div>
                   <span className="measured" role="status">{actionStatus}</span>
                 </div>
@@ -1333,13 +1326,46 @@ export function App(): React.JSX.Element {
                   <span className="measured" role="status">{actionStatus}</span>
                 </div>
                 ) : null}
+                <div className="ticket-body">
+                  <TicketDescription
+                    text={activeTicket.description}
+                    ticketUrl={activeTicket.url}
+                  />
+                  <dl className="ticket-facts">
+                    <div>
+                      <dt>Assignee</dt>
+                      <dd>{activeTicket.assignee ?? "Unassigned"}</dd>
+                    </div>
+                    <div>
+                      <dt>Priority</dt>
+                      <dd>{activeTicket.priority ? humanize(activeTicket.priority) : "None"}</dd>
+                    </div>
+                    {updatedAt && (
+                      <div>
+                        <dt>Updated</dt>
+                        <dd>{updatedAt}</dd>
+                      </div>
+                    )}
+                    {isDev && (
+                    <div>
+                      <dt>Pull request</dt>
+                      <dd>
+                        {linkedPrForTicket
+                          ? `#${linkedPrForTicket.number} ${formatCiState(linkedPrForTicket)}`
+                          : "None yet"}
+                      </dd>
+                    </div>
+                    )}
+                  </dl>
+                </div>
+
               </section>
               )}
             </main>
           )}
 
           {dataState === "full" && viewSection === "git" && prs.length > 0 && (
-            <main className="main-stage" data-focus={layout.detailFocused || undefined}>
+            <main className="main-stage work-stage" data-focus={layout.detailFocused || undefined} data-drill={prDrill || undefined}>
               <section id="pr-list" className="pane pane--list" aria-label="GitHub pull request queue">
                 <Splitter
                   label="Resize list"
@@ -1452,6 +1478,7 @@ export function App(): React.JSX.Element {
 
               {!activePr ? (
                 <section className="pane pane--detail ticket-detail" aria-label="Selected pull request inspector">
+                  <BackRow label="Pull requests" onBack={() => setPrDrill(false)} />
                   <div className="state-box">
                     <h2>No pull request selected</h2>
                     <p className="lead">Nothing matches the current filter.</p>
@@ -1462,11 +1489,12 @@ export function App(): React.JSX.Element {
                 className="pane pane--detail ticket-detail"
                 aria-label="Selected pull request inspector"
               >
+                <BackRow label="Pull requests" onBack={() => setPrDrill(false)} />
                 <div className="ticket-head">
                   <span className="measured-ink">{prKey(activePr)}</span>
                   <div className="pane-tools">
                     {activePr.url && (
-                      <a href={activePr.url} target="_blank" rel="noreferrer" className="btn">
+                      <a href={activePr.url} target="_blank" rel="noreferrer" className="btn btn--sm">
                         Open on GitHub
                       </a>
                     )}
@@ -1533,6 +1561,7 @@ export function App(): React.JSX.Element {
                     <button type="button" className="btn" disabled={busy} onClick={() => runAgentOnPr(activePr, "review")}>
                       Review with agent
                     </button>
+                    <MoreActions>
                     {!activePr.mergeable && (
                       <button
                         type="button"
@@ -1555,6 +1584,7 @@ export function App(): React.JSX.Element {
                     >
                       Checkout branch
                     </button>
+                    </MoreActions>
                   </div>
                 </div>
                 <span className="measured" role="status">
@@ -1590,7 +1620,14 @@ export function App(): React.JSX.Element {
                 </dl>
 
                 <section className="pr-files" aria-label="Files changed">
-                  <h3>Files changed</h3>
+                  <h3>
+                    Files changed
+                    {activeDiff && activeDiff.length > 0 && (
+                      <span className="measured">
+                        {Math.max(1, activeDiff.filter((l) => l.startsWith("diff --git ")).length)}
+                      </span>
+                    )}
+                  </h3>
                   {!activeDiff && diffErrors[activePrKey] ? (
                     <div className="diff-panel" role="alert">
                       <div className="diff-line">Could not load diff: {diffErrors[activePrKey]}</div>
@@ -2370,7 +2407,7 @@ export function App(): React.JSX.Element {
 
           {dataState !== "loading" && section === "settings" && (
             <main className="main-stage main-stage--single">
-              <section className="pane" aria-label="Settings">
+              <section className="pane settings-pane" aria-label="Settings">
                 <div className="pane-header">
                   <div>
                     <h1>Settings</h1>
@@ -2383,7 +2420,7 @@ export function App(): React.JSX.Element {
                       <h2>Workspace mode</h2>
                       <p>Switch between Developer and Non-Developer views anytime without losing saved data.</p>
                     </div>
-                    <div className="settings-body">
+                    <div className="settings-body settings-mode-row">
                       <div className="mode-switcher" role="group" aria-label="Workspace mode">
                         <button
                           type="button"
@@ -2404,7 +2441,7 @@ export function App(): React.JSX.Element {
                       </div>
                       <button
                         type="button"
-                        className="btn" style={{ alignSelf: "flex-start" }}
+                        className="btn"
                         onClick={() => setRerunOnboarding(true)}
                       >
                         Run setup again
@@ -2449,7 +2486,7 @@ export function App(): React.JSX.Element {
                       <p>How the app looks.</p>
                     </div>
                     <div className="settings-body">
-              <div className="field-group">
+              <div className="field-group settings-theme">
                 <label className="field-label" htmlFor="theme">
                   Theme
                 </label>

@@ -2423,15 +2423,6 @@ html[data-space-dragging] * {
     gap: var(--space-sm);
   }
 
-  /* Requests: tighten sidebar and keep request/response stacked vertically. */
-  .req-sidebar {
-    width: 176px !important;
-  }
-
-  .req-panes[data-split="horizontal"] {
-    flex-direction: column;
-  }
-
   /* Overview & Settings sections stack cleanly to 1 column. */
   .overview-grid,
   .settings-section {
@@ -2439,18 +2430,8 @@ html[data-space-dragging] * {
   }
 }
 
-/* Agents compact mode: when squished in width or height, focus on Limits + live sessions (hide detail pane). */
+/* Agents compact mode: when squished in width or height, the usage card leads the list (list and detail take turns, see panel-agents.css). */
 @container space-pane (max-width: 640px) or (max-height: 440px) {
-  .main-stage:has(#agent-list) {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr);
-    overflow: hidden;
-  }
-
-  .main-stage:has(#agent-list) > .pane--detail {
-    display: none;
-  }
-
   #agent-list {
     overflow-y: auto;
   }
@@ -2494,12 +2475,6 @@ html[data-space-dragging] * {
 
   .tools-editor {
     min-height: 150px;
-  }
-
-  /* Requests: hide collections sidebar when very narrow so URL + response get full width. */
-  .req-sidebar,
-  .req-sidebar + .req-resizer {
-    display: none;
   }
 
   .req-line {
@@ -4400,11 +4375,6 @@ html[data-space-dragging] * {
   flex: 1;
 }
 
-.btn--danger {
-  background: var(--color-bad);
-  color: var(--color-paper-3);
-  border-color: var(--color-bad);
-}
 
 /* Overview: one framed grid of cells split by shared hairlines, a notch denser than the other views. */
 .overview {
@@ -4569,7 +4539,12 @@ html[data-space-dragging] * {
   grid-template-columns: minmax(0, 1fr);
 }
 
-@media (max-width: 75rem) {
+/* Sized by the space it is given (page, panel or view pane), not the window. */
+.overview {
+  container: today / inline-size;
+}
+
+@container today (max-width: 900px) {
   .overview-layout {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -4579,12 +4554,8 @@ html[data-space-dragging] * {
   }
 }
 
-/* Wide windows: the Overview fills the window and stays put; long lists scroll inside their own cell. */
-@media (min-width: 75.01rem) {
-  .overview {
-    overflow: hidden;
-  }
-
+/* Wide: the Overview fills its space and stays put; long lists scroll inside their own cell. */
+@container today (min-width: 900.02px) {
   .overview-layout {
     flex: 1;
     min-height: 0;
@@ -7446,16 +7417,6 @@ html[data-space-dragging] * {
   font-weight: 600;
 }
 
-.btn--danger {
-  color: var(--color-error);
-  border-color: var(--color-rule);
-}
-
-.btn--danger:hover {
-  background: var(--color-bad-soft);
-  border-color: var(--color-error);
-}
-
 @media (max-width: 960px) {
   .kb-stage {
     grid-template-columns: 200px 220px minmax(0, 1fr);
@@ -7782,13 +7743,8 @@ html[data-space-dragging] * {
   }
   .pane--list > .splitter { display: none; }
 }
-/* Today in the dock: one column, calendar under the queue, a smaller hero. */
+/* Today in the dock: see panel-studio.css (container "today"). */
 @container dock (max-width: 900px) {
-  .overview-layout { grid-template-columns: minmax(0, 1fr); flex: none; }
-  .overview-grid { flex: none; grid-template-columns: minmax(0, 1fr); }
-  .overview .pane-header h1.today-hero { font-size: 26px; text-wrap: balance; }
-  .overview .pane-header { flex-wrap: wrap; }
-  .today-queue { grid-template-columns: minmax(0, 1fr); }
   .ticket-body { grid-template-columns: minmax(0, 1fr); gap: var(--space-md); }
 }
 @container dock (max-width: 560px) {

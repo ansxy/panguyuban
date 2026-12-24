@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 const ICONS = {
   home: "M2.5 7.5 8 3l5.5 4.5V13a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5z M6.5 13.5v-4h3v4",
@@ -156,5 +156,55 @@ export function DiffFiles({ lines }: { lines: string[] }) {
         </details>
       ))}
     </div>
+  );
+}
+
+/** Secondary actions behind one small "More" button; closes on pick, outside click or Escape. */
+export function MoreActions({ label = "More actions", children }: { label?: string; children: React.ReactNode }) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) ref.current.open = false;
+    };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [open]);
+  return (
+    <details
+      ref={ref}
+      className="more-actions"
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+      onClick={(e) => {
+        if (ref.current && (e.target as HTMLElement).closest(".more-actions-menu button:not(:disabled), .more-actions-menu a")) {
+          ref.current.open = false;
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && ref.current?.open) {
+          e.stopPropagation();
+          ref.current.open = false;
+          ref.current.querySelector("summary")?.focus();
+        }
+      }}
+    >
+      <summary className="btn btn--sm more-actions-btn" aria-label={label} title={label}>
+        More <Icon name="chevronDown" size={12} />
+      </summary>
+      <div className="more-actions-menu" role="group" aria-label={label}>
+        {children}
+      </div>
+    </details>
+  );
+}
+
+/** "‹ Tickets": returns from a drilled-in detail to its list; only shown when the panel is narrow. */
+export function BackRow({ label, onBack, className = "work-back" }: { label: string; onBack: () => void; className?: string }) {
+  return (
+    <button type="button" className={className} onClick={onBack}>
+      <Icon name="prev" size={14} />
+      <span>{label}</span>
+    </button>
   );
 }

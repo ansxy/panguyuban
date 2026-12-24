@@ -1,0 +1,644 @@
+/* Panel-native layouts: work hubs. Owned by one redesign agent; see PANEL.md. */
+
+/*
+ * Work (Tickets, Pull requests), Knowledge and Settings.
+ * Unnamed container queries measure the nearest container: the dock, or a Space view pane.
+ * Breakpoints: narrow < 560px, panel 560–900px, wide > 900px.
+ */
+
+/* ---------- Shared bits ---------- */
+
+/* The back row only exists while list and detail take turns. */
+.work-back,
+.kb-back {
+  display: none;
+}
+
+/* Secondary actions behind one "More" button (ui.tsx MoreActions). */
+.more-actions {
+  position: relative;
+}
+.more-actions > summary {
+  list-style: none;
+  gap: 4px;
+}
+.more-actions > summary::-webkit-details-marker {
+  display: none;
+}
+.more-actions[open] > summary {
+  background: var(--color-paper-2);
+  border-color: var(--color-accent);
+  color: var(--color-ink);
+}
+.more-actions-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: var(--z-dropdown);
+  display: flex;
+  flex-direction: column;
+  min-width: 210px;
+  padding: 4px;
+  background: var(--color-paper-3);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-card);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 0.38);
+}
+.kb-detail-actions .more-actions-menu {
+  left: auto;
+  right: 0;
+}
+.more-actions-menu .btn {
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+}
+.more-actions-menu .btn--danger {
+  color: var(--color-bad);
+  background: transparent;
+}
+.more-actions-menu .btn--danger:hover:not(:disabled) {
+  background: var(--color-bad-soft);
+  color: var(--color-bad);
+}
+
+.btn.btn--sm {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+
+/* Slim back row, same look as the other hubs' drill-in. */
+@container (max-width: 899px) {
+  .work-back,
+  .kb-back {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 var(--space-md) 0 10px;
+    border: 0;
+    border-bottom: var(--rule-hair) solid var(--color-rule);
+    background: var(--color-paper-3);
+    color: var(--color-ink-2);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .work-back > span,
+  .kb-back > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .work-back svg,
+  .kb-back svg {
+    flex: none;
+    color: var(--color-muted);
+  }
+  .work-back:hover,
+  .kb-back:hover {
+    color: var(--color-ink);
+  }
+  .work-back:focus-visible,
+  .kb-back:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: -2px;
+  }
+  .work-back {
+    position: sticky;
+    top: calc(-1 * var(--space-sm));
+    z-index: 3;
+    margin: calc(-1 * var(--space-sm)) calc(-1 * var(--space-md)) 0;
+  }
+}
+
+/* ---------- Work: Tickets and Pull requests ---------- */
+
+/* Compact heading row at every width: the dock header already names the hub. */
+.work-stage .pane-header {
+  min-height: 32px;
+  padding-bottom: var(--space-xs);
+}
+.work-stage .pane-header h1 {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.3;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+  word-break: keep-all;
+}
+.work-stage .pane-tools .chip {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Status filters are small chips: they filter, they are not a second tab row. */
+#ticket-list > .filter-tabs,
+#pr-list > .filter-tabs {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+#ticket-list > .filter-tabs .filter-tab,
+#pr-list > .filter-tabs .filter-tab {
+  height: 24px;
+  padding: 0 10px;
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+}
+#ticket-list > .filter-tabs .filter-tab[aria-pressed="true"],
+#pr-list > .filter-tabs .filter-tab[aria-pressed="true"] {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  box-shadow: none;
+}
+#ticket-list > .filter-tabs .filter-tab .measured,
+#pr-list > .filter-tabs .filter-tab .measured {
+  font-size: 11px;
+}
+.work-stage .filter-bar .input-field {
+  min-height: 32px;
+  font-size: 13px;
+}
+
+/* Controls at 28–32px everywhere in these hubs. */
+.work-stage .btn {
+  min-height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+.work-stage .ticket-head .status-select {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 12.5px;
+}
+.work-stage .ticket-folders .input-field {
+  min-height: 30px;
+  font-size: 13px;
+}
+.work-stage .action-group {
+  gap: 6px;
+}
+
+/* Detail header: key on the left, small tools on the right. */
+.work-stage .ticket-head {
+  min-height: 30px;
+}
+.work-stage .ticket-head > .measured-ink {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-outlier);
+  font-size: 12px;
+  color: var(--color-ink-2);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.work-stage .ticket-title {
+  max-width: 48ch;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.25;
+  text-wrap: pretty;
+}
+
+/* Progress: labelled steps when there is room, a compact bar + "Step 3 of 5" when not. */
+.ticket-track-label {
+  display: none;
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.ticket-track-label strong {
+  font-weight: 600;
+  color: var(--color-ink);
+}
+.ticket-track-label .ticket-track-pr {
+  margin-left: 8px;
+  font-family: var(--font-outlier);
+  font-size: 11.5px;
+}
+
+/* Actions sit under the title: a quiet group, not a footer. */
+.work-stage .action-bar {
+  padding: 0;
+  border-top: 0;
+}
+.work-stage .action-bar > .measured:empty {
+  display: none;
+}
+.work-stage .ticket-body {
+  padding-top: var(--space-md);
+  border-top: var(--rule-hair) solid var(--color-rule);
+}
+.work-stage .ticket-description {
+  max-width: 70ch;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.work-stage .ticket-folders {
+  gap: 6px;
+}
+.work-stage .ticket-folders .field-label {
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+/* PR: the three gates on one row, the actions under them. */
+.work-stage .pr-gates {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-sm);
+}
+.work-stage .pr-gates dl {
+  gap: var(--space-sm);
+}
+.work-stage .pr-gates dd {
+  font-size: 13px;
+}
+.work-stage .pr-byline {
+  overflow-wrap: anywhere;
+}
+.work-stage .pr-facts {
+  gap: var(--space-md);
+}
+.work-stage .pr-files h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.work-stage .pr-files h3 .measured {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--color-muted);
+}
+
+/* Diff: each file scrolls sideways inside its own card; line colour runs the full code width. */
+.work-stage .diff-file > .diff-panel {
+  display: grid;
+  grid-template-columns: minmax(100%, max-content);
+  overflow-x: auto;
+  font-size: 12px;
+}
+.work-stage .diff-file .diff-line {
+  padding: 1px 12px;
+  line-height: 1.55;
+}
+.work-stage .diff-file-head {
+  min-height: 30px;
+}
+
+@container (max-width: 899px) {
+  /* One column: the list is the landing page, choosing an item drills into it. */
+  .main-stage.work-stage.work-stage {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .work-stage > .pane--list {
+    display: flex;
+  }
+  .work-stage[data-drill] > .pane--list,
+  .work-stage:not([data-drill]) > .pane--detail {
+    display: none;
+  }
+  .work-stage .pane--list > .splitter,
+  .work-stage .pane--detail .collapse-btn[aria-pressed] {
+    display: none;
+  }
+  .work-stage > .pane {
+    padding: var(--space-sm) var(--space-md) var(--space-md);
+    gap: var(--space-sm);
+  }
+  .work-stage > .pane--detail {
+    background: var(--color-paper);
+  }
+
+  .work-stage .ticket-title {
+    max-width: none;
+    font-size: 17px;
+  }
+  .work-stage .ticket-row {
+    padding: var(--space-xs) var(--space-sm);
+  }
+
+  .ticket-track-label {
+    display: block;
+  }
+  .work-stage .ticket-track {
+    gap: 3px;
+  }
+  .work-stage .ticket-track li {
+    position: relative;
+    padding: 0;
+    border-top-width: 3px;
+  }
+  .work-stage .ticket-track li > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* Facts become a compact strip above the description. */
+  .work-stage .ticket-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-md);
+  }
+  .work-stage .ticket-facts {
+    order: -1;
+    align-self: stretch;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+    gap: var(--space-xs) var(--space-md);
+    padding: var(--space-xs) var(--space-sm);
+    border: var(--rule-hair) solid var(--color-rule);
+    border-radius: var(--radius-card);
+    background: var(--color-paper-2);
+  }
+  .work-stage .ticket-facts > div {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+  }
+  .work-stage .ticket-facts dt {
+    font-size: 11px;
+  }
+  .work-stage .ticket-facts dd {
+    overflow: hidden;
+    font-size: 13px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .work-stage .ticket-description {
+    font-size: 13.5px;
+  }
+
+  .work-stage .state-box {
+    padding: var(--space-md);
+  }
+  .work-stage .state-box :is(h1, h2) {
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: 0;
+  }
+  .work-stage .state-box p {
+    max-width: 60ch;
+    font-size: 13px;
+    line-height: 1.55;
+  }
+}
+
+@container (max-width: 559px) {
+  .work-stage .pr-gates dl {
+    gap: var(--space-xs);
+  }
+  .work-stage .pr-gates dt {
+    font-size: 11px;
+  }
+  .work-stage .ticket-head .pane-tools {
+    gap: 4px;
+  }
+}
+
+/* ---------- Knowledge ---------- */
+
+/* Every width: tidy heads and a readable document column. */
+.kb-stage .kb-pane-title {
+  font-size: 15px;
+  overflow-wrap: normal;
+  word-break: keep-all;
+}
+.kb-stage .kb-project-heading {
+  flex-direction: column;
+  gap: 2px;
+}
+.kb-stage .kb-project-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-stage .kb-detail-head {
+  flex-wrap: nowrap;
+  min-height: 48px;
+}
+.kb-stage .kb-detail-title-wrap,
+.kb-stage .kb-note-meta-controls {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.kb-stage .kb-note-title-input {
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.kb-stage .kb-detail-actions {
+  gap: 6px;
+}
+.kb-stage .kb-md {
+  max-width: 72ch;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.kb-stage .kb-raw,
+.kb-stage .kb-md-table-wrap,
+.kb-stage .kb-md-pre {
+  overflow-x: auto;
+}
+
+@container (max-width: 899px) {
+  /* One column that drills projects › items › document. */
+  .main-stage.kb-stage.kb-stage {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .kb-stage > .kb-projects,
+  .kb-stage > .kb-items,
+  .kb-stage > .kb-detail {
+    display: none;
+    border-right: 0;
+  }
+  .kb-stage[data-pane="projects"] > .kb-projects,
+  .kb-stage[data-pane="items"] > .kb-items,
+  .kb-stage[data-pane="detail"] > .kb-detail {
+    display: flex;
+  }
+  .kb-stage .kb-detail-body {
+    padding: var(--space-md);
+  }
+}
+
+@container (min-width: 900px) and (max-width: 1199px) {
+  .main-stage.kb-stage.kb-stage {
+    grid-template-columns: 210px 260px minmax(0, 1fr);
+  }
+}
+
+/* ---------- Settings ---------- */
+
+.settings-pane > .pane-header h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.25;
+  overflow-wrap: normal;
+  word-break: keep-all;
+}
+.settings-pane .settings-page {
+  max-width: 980px;
+}
+.settings-pane .settings-section {
+  grid-template-columns: minmax(180px, 260px) minmax(0, 1fr);
+  gap: var(--space-xl);
+  padding: var(--space-lg) 0;
+}
+.settings-pane .settings-section:first-child {
+  border-top: 0;
+}
+.settings-pane .settings-aside h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.settings-pane .settings-aside p {
+  max-width: 36ch;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.settings-pane .settings-body {
+  max-width: 600px;
+}
+.settings-pane .btn {
+  min-height: 32px;
+  font-size: 13px;
+}
+.settings-pane .input-field {
+  min-height: 32px;
+  font-size: 13px;
+}
+.settings-pane .field-help {
+  line-height: 1.45;
+}
+
+/* Workspace mode: one segmented control beside its secondary action. */
+.settings-pane .settings-mode-row {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+.settings-pane .mode-switcher {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-control);
+  background: var(--color-paper-3);
+}
+.settings-pane .mode-switcher .btn {
+  min-height: 28px;
+  border-color: transparent;
+}
+.settings-pane .mode-switcher .btn:not(.btn--primary) {
+  color: var(--color-ink-2);
+}
+
+/* Features: name and note on the left, the switch on the right, in one bordered list. */
+.settings-pane .feature-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+}
+.settings-pane .feature-list > li + li {
+  border-top: var(--rule-hair) solid var(--color-rule);
+}
+.settings-pane .feature-row,
+.settings-pane .feature-list > li:first-child > .feature-row {
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-md);
+  padding: 10px var(--space-sm);
+  border-top: 0;
+}
+.settings-pane .feature-row:hover {
+  background: var(--color-paper-2);
+}
+.settings-pane .feature-name {
+  font-size: 13.5px;
+}
+.settings-pane .feature-note {
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+/* Appearance: theme choice as a short control, not a full-width bar. */
+.settings-pane .settings-theme select {
+  max-width: 280px;
+}
+
+.settings-pane .settings-save {
+  margin-top: var(--space-md);
+  padding: var(--space-sm) var(--space-md);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-card);
+}
+
+@container (max-width: 899px) {
+  .settings-pane {
+    padding: var(--space-md);
+  }
+  .settings-pane > .pane-header h1 {
+    font-size: 17px;
+  }
+  .settings-pane .settings-section {
+    grid-template-columns: minmax(150px, 200px) minmax(0, 1fr);
+    gap: var(--space-lg);
+    padding: var(--space-md) 0;
+  }
+}
+
+@container (max-width: 639px) {
+  .settings-pane .settings-section {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-sm);
+  }
+  .settings-pane .settings-aside p {
+    max-width: 60ch;
+  }
+  .settings-pane .settings-theme select {
+    max-width: none;
+  }
+}
+
+/* A button inside a field (e.g. "Test & load projects") keeps its own width. */
+.settings-pane .field-group > .btn {
+  align-self: flex-start;
+}

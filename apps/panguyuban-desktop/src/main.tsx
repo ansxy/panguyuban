@@ -11,6 +11,9 @@ import "@fontsource/schibsted-grotesk/700.css";
 import "@fontsource/jetbrains-mono/400.css";
 import "@fontsource/jetbrains-mono/500.css";
 import "./styles/app.css";
+import "./styles/panel-studio.css";
+import "./styles/panel-work.css";
+import "./styles/panel-agents.css";
 import { App } from "./App";
 import { applyTheme, savedTheme } from "./theme";
 

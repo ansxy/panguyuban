@@ -1,0 +1,1127 @@
+/* Panel-native layouts: studio hubs. Owned by one redesign agent; see PANEL.md. */
+
+/* ======================= Studio › Prototypes ======================= */
+
+/* The hub is one root that measures itself; the stage around it is just a frame. */
+.main-stage--builder:not(.main-stage--single):not(.term-stage) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.main-stage--builder > .proto {
+  max-height: none;
+  overflow: hidden;
+}
+
+.proto {
+  container: proto / inline-size;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--color-paper);
+}
+.proto [hidden] {
+  display: none !important;
+}
+
+/* One column below 900px: the list, or one prototype with a back row. */
+.proto-frame {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  gap: var(--rule-hair);
+  background: var(--color-rule);
+}
+.proto[data-drill="list"] .proto-detail,
+.proto[data-drill="detail"] .proto-list {
+  display: none;
+}
+@container proto (min-width: 900px) {
+  .proto-frame {
+    grid-template-columns: 248px minmax(0, 1fr);
+  }
+  .proto[data-drill] .proto-list {
+    display: flex;
+  }
+  .proto[data-drill] .proto-detail {
+    display: grid;
+  }
+  .proto .proto-back {
+    display: none;
+  }
+}
+
+/* Small controls throughout the hub. */
+.proto .proto-btn,
+.proto .chat-composer .btn {
+  min-height: 28px;
+  padding: 0 var(--space-sm);
+  font-size: 12.5px;
+}
+.proto .chip {
+  min-height: 20px;
+  padding: 0 7px;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+/* ---- List ---- */
+.proto-list {
+  padding: 0;
+  gap: 0;
+}
+.proto-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  min-height: 44px;
+  padding: 0 var(--space-sm) 0 var(--space-md);
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  background: var(--color-paper);
+}
+.proto-bar-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-xs);
+  min-width: 0;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: keep-all;
+  overflow-wrap: normal;
+}
+.proto-bar-title .measured {
+  font-weight: 400;
+  color: var(--color-muted);
+}
+.proto-rows {
+  margin: 0;
+  padding: var(--space-2xs) 0;
+  list-style: none;
+}
+.proto-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 10px var(--space-md) 12px;
+  border: 0;
+  border-left: 2px solid transparent;
+  background: none;
+  color: var(--color-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.proto-row:hover {
+  background: var(--color-paper-2);
+}
+.proto-row[data-selected] {
+  border-left-color: var(--color-accent);
+  background: var(--color-paper-2);
+}
+.proto-row:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+.proto-row-top {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+.proto-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.proto-row-stage {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--color-muted);
+}
+.proto-row[data-selected] .proto-row-stage {
+  color: var(--color-accent);
+}
+.proto-row-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+/* Progress at a glance: how far along the stages it is. */
+.proto-row-meter {
+  height: 2px;
+  margin-top: 5px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--color-accent) calc(var(--at) / var(--steps) * 100%),
+    var(--color-rule-2) 0
+  );
+  opacity: 0.85;
+}
+
+/* ---- Detail: back, head, gates, view switch, then one content area ---- */
+.proto-detail {
+  container: protod / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto auto auto auto minmax(0, 1fr);
+  grid-template-areas: "back" "head" "confirm" "gates" "seg" "main";
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--color-paper);
+}
+.proto-back {
+  grid-area: back;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  margin: 6px 0 0 var(--space-xs);
+  padding: 0 var(--space-xs);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--color-muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.proto-back span {
+  font-size: 16px;
+  line-height: 1;
+}
+.proto-back:hover {
+  color: var(--color-ink);
+  background: var(--color-paper-2);
+}
+.proto-back:focus-visible {
+  outline: 2px solid var(--color-focus);
+}
+
+.proto-head {
+  grid-area: head;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding: var(--space-xs) var(--space-md) 0;
+}
+.proto-head-text {
+  min-width: 0;
+}
+.proto-name {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: keep-all;
+  overflow-wrap: normal;
+}
+.proto-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--space-xs);
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.proto-status::before {
+  content: "·";
+  margin-right: var(--space-xs);
+  color: var(--color-muted);
+}
+.proto-status[data-ok] {
+  color: var(--color-ok);
+}
+.proto-head-tools {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-2xs);
+}
+
+/* "More" menu: a disclosure with a small popover. */
+.proto-more {
+  position: relative;
+}
+.proto-more > summary {
+  list-style: none;
+  min-width: 28px;
+  padding: 0 var(--space-xs);
+  font-size: 16px;
+  cursor: pointer;
+}
+.proto-more > summary::-webkit-details-marker {
+  display: none;
+}
+.proto-more[open] > summary {
+  background: var(--color-paper-2);
+}
+.proto-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  padding: 4px;
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-card);
+  background: var(--color-paper-2);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+}
+.proto-menu button {
+  min-height: 30px;
+  padding: 0 var(--space-sm);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.proto-menu button:hover,
+.proto-menu button:focus-visible {
+  background: var(--color-paper-3);
+  outline: none;
+}
+.proto-menu button[data-danger] {
+  color: var(--color-bad);
+}
+
+.proto-confirm {
+  grid-area: confirm;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs) var(--space-sm);
+  margin: var(--space-sm) var(--space-md) 0;
+  padding: var(--space-xs) var(--space-sm);
+  border: var(--rule-hair) solid var(--color-bad);
+  border-radius: var(--radius-card);
+  background: var(--color-bad-soft);
+  font-size: 13px;
+}
+
+/* Gates, compact by default: "Step 6 of 7 · Build" and the action, a thin bar, then why it's held back. */
+.proto-gates {
+  grid-area: gates;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "now go" "bar bar" "why why";
+  align-items: center;
+  gap: 8px var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+}
+.proto-step-now {
+  grid-area: now;
+  margin: 0;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--color-ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.proto-step-now .measured {
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.proto-step-now strong {
+  font-weight: 600;
+  color: var(--color-ink);
+}
+.proto-go {
+  grid-area: go;
+  justify-self: end;
+}
+.proto .btn.proto-go {
+  min-height: 30px;
+  padding: 0 var(--space-md);
+  font-size: 13px;
+}
+.proto-why {
+  grid-area: why;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--color-muted);
+}
+.proto-gates .ticket-track {
+  grid-area: bar;
+  gap: 3px;
+}
+.proto-gates .ticket-track li {
+  position: relative;
+  padding-top: 0;
+  border-top-width: 3px;
+  border-radius: 2px;
+}
+.proto-gates .ticket-track li[data-step="past"] {
+  border-top-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-rule-2));
+}
+.proto-gates .ticket-track li > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* Room for the labelled track: numbers and names under each segment. */
+@container protod (min-width: 700px) {
+  .proto-gates {
+    grid-template-areas: "bar go" "bar why";
+    align-items: start;
+    gap: 4px var(--space-lg);
+    padding: var(--space-md) var(--space-lg);
+  }
+  .proto-step-now {
+    display: none;
+  }
+  .proto-gates .ticket-track li {
+    padding-top: 6px;
+    border-top-width: 2px;
+    border-radius: 0;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  .proto-gates .ticket-track li > span {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .proto-why {
+    max-width: 18rem;
+    justify-self: end;
+    text-align: right;
+  }
+  .proto-head {
+    padding: var(--space-md) var(--space-lg) 0;
+  }
+  .proto-name {
+    font-size: 20px;
+  }
+  .proto-confirm {
+    margin-inline: var(--space-lg);
+  }
+}
+
+/* The one row of view tabs: a segmented control. */
+.proto-seg {
+  grid-area: seg;
+  display: flex;
+  gap: 2px;
+  margin: 0 var(--space-md);
+  padding: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-control);
+  background: var(--color-paper-3);
+}
+.proto-seg-btn {
+  flex: 1 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 var(--space-sm);
+  border: 0;
+  border-radius: calc(var(--radius-control) - 1px);
+  background: none;
+  color: var(--color-muted);
+  font: inherit;
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.proto-seg-btn:hover {
+  color: var(--color-ink);
+}
+.proto-seg-btn[aria-pressed="true"] {
+  background: var(--color-paper-2);
+  color: var(--color-ink);
+  box-shadow: 0 0 0 1px var(--color-rule-2);
+}
+.proto-seg-btn:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+.proto-seg-btn .measured {
+  font-size: 11px;
+  color: var(--color-muted);
+}
+@container protod (min-width: 700px) {
+  .proto-seg {
+    margin-inline: var(--space-lg);
+  }
+}
+
+/* Content area: the conversation or one view, scrolling on its own. */
+.proto-chat,
+.proto-detail > .builder-body {
+  grid-area: main;
+  min-height: 0;
+}
+.proto-chat {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.proto .builder-standin {
+  flex: none;
+  margin: 0;
+  padding: var(--space-sm) var(--space-md) var(--space-xs);
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  font-size: 11.5px;
+  color: var(--color-muted);
+}
+.proto .chat-log {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-xs) var(--space-md) var(--space-sm);
+}
+.proto .chat-msg {
+  gap: 2px;
+  padding: var(--space-xs) 0;
+}
+.proto .chat-msg[data-from="user"] {
+  align-self: flex-end;
+  max-width: 85%;
+  margin: 4px 0;
+  padding: var(--space-xs) var(--space-sm);
+  border-left: 0;
+  border-radius: var(--radius-card);
+  background: var(--color-accent-soft);
+}
+.proto .chat-who {
+  font-size: 11.5px;
+}
+.proto .chat-text {
+  max-width: 66ch;
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+.proto .chat-msg[data-from="system"] .chat-text {
+  font-size: 12px;
+}
+.proto .chat-input {
+  position: static;
+  flex: none;
+  margin: 0;
+  padding: var(--space-xs) var(--space-md) var(--space-sm);
+  border-top: var(--rule-hair) solid var(--color-rule);
+  background: var(--color-paper);
+}
+.proto .chat-composer {
+  border-radius: var(--radius-card);
+}
+.proto .chat-box {
+  font-size: 13.5px;
+  padding: var(--space-xs) var(--space-sm) 0;
+}
+.proto .chat-composer-hint {
+  font-size: 11px;
+}
+.proto-detail > .builder-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-sm) var(--space-md) var(--space-lg);
+}
+.proto-detail > .builder-body > * {
+  flex-shrink: 0;
+}
+.proto .field-help,
+.proto .builder-lead {
+  font-size: 12px;
+  line-height: 1.5;
+}
+@container protod (min-width: 700px) {
+  .proto .builder-standin {
+    padding-inline: var(--space-lg);
+  }
+  .proto .chat-log,
+  .proto .chat-input,
+  .proto-detail > .builder-body {
+    padding-inline: var(--space-lg);
+  }
+}
+
+/* Wide enough for three: list | conversation | detail. */
+.proto[data-split] .proto-detail {
+  grid-template-columns: minmax(340px, 0.9fr) minmax(0, 1.1fr);
+  grid-template-rows: auto auto auto auto minmax(0, 1fr);
+  grid-template-areas: "chat head" "chat confirm" "chat gates" "chat seg" "chat main";
+}
+.proto[data-split] .proto-chat {
+  grid-area: chat;
+  border-right: var(--rule-hair) solid var(--color-rule);
+}
+.proto[data-split] .proto-detail > .builder-body {
+  padding-top: var(--space-md);
+}
+
+/* ---- Views ---- */
+.proto .assign-bar {
+  gap: var(--space-xs) var(--space-sm);
+}
+.proto .assign-bar .filter-tabs {
+  padding: 2px;
+  gap: 2px;
+  background: var(--color-paper-3);
+}
+.proto .assign-bar .filter-tab {
+  min-height: 24px;
+  padding: 0 var(--space-sm);
+  font-size: 12px;
+}
+.proto .assign-bar .filter-tab[aria-pressed="true"] {
+  box-shadow: 0 0 0 1px var(--color-rule-2);
+}
+.proto .assign-bar .field-help {
+  flex: 1 1 16rem;
+}
+
+/* Steps: cards with the id, title and state on one line. */
+.proto .builder-rows {
+  gap: var(--space-xs);
+}
+.proto .builder-rows > li {
+  border-top: 0;
+}
+.proto .builder-rows > .story-item {
+  gap: 6px;
+  padding: var(--space-sm);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-card);
+  background: var(--color-paper-2);
+}
+.proto .story-item[data-current] {
+  border-color: color-mix(in srgb, var(--color-accent) 55%, var(--color-rule));
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
+.proto .story-item .record-top {
+  justify-content: flex-start;
+  align-items: baseline;
+}
+.proto .story-item .measured-ink {
+  flex: none;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.proto .story-item .record-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+.proto .story-item .record-top .chip {
+  flex: none;
+  align-self: center;
+}
+.proto .story-agent {
+  gap: 6px;
+}
+.proto .story-agent .field-help {
+  font-size: 11.5px;
+}
+.proto .story-note {
+  font-size: 12.5px;
+  max-width: 70ch;
+}
+.proto .criteria-list {
+  gap: 4px;
+  font-size: 13px;
+}
+.proto .story-item .action-group .btn {
+  min-height: 28px;
+  padding: 0 var(--space-sm);
+  font-size: 12.5px;
+}
+.proto .builder-rows > .builder-row {
+  padding: 6px 0;
+  font-size: 13px;
+}
+.proto .builder-empty {
+  padding: var(--space-lg) 0;
+  border-top: 0;
+}
+.proto .builder-empty strong {
+  font-size: 14px;
+}
+.proto .builder-later {
+  font-size: 13px;
+}
+.proto .doc-view {
+  max-width: 88ch;
+}
+.proto .builder-body > .design-frame {
+  border-radius: var(--radius-card);
+}
+.proto .trail-list {
+  gap: var(--space-xs);
+}
+.proto .builder-trail {
+  grid-template-columns: 10.5rem 4.5rem minmax(0, 1fr);
+  font-size: 12.5px;
+}
+.proto .builder-trail .measured {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.proto .builder-trail .chip {
+  justify-self: start;
+}
+.proto .builder-trail .measured {
+  font-size: 11px;
+  color: var(--color-muted);
+}
+/* Narrow: time and kind on one line, the text under them. */
+@container protod (max-width: 559px) {
+  .proto .builder-trail {
+    grid-template-columns: auto 1fr;
+    gap: 2px var(--space-xs);
+  }
+  .proto .builder-trail > :last-child {
+    grid-column: 1 / -1;
+  }
+  .proto .builder-trail .chip {
+    justify-self: start;
+  }
+}
+
+/* ---- New prototype: one column of questions in the panel, aside beside the fields when wide ---- */
+.proto--new > .builder-new {
+  height: 100%;
+  padding: var(--space-md);
+  gap: var(--space-sm);
+}
+.proto--new .builder-new > .pane-header {
+  min-height: 28px;
+}
+.proto--new .builder-title {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.proto--new .builder-lead {
+  font-size: 13px;
+  max-width: 66ch;
+}
+.proto--new .settings-section {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-sm);
+  padding: var(--space-md) 0;
+}
+.proto--new .settings-aside h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.proto--new .settings-aside p {
+  font-size: 12px;
+}
+.proto--new .settings-body {
+  gap: var(--space-sm);
+}
+.proto--new .field-label {
+  font-size: 12.5px;
+}
+.proto--new .input-field {
+  min-height: 32px;
+  font-size: 13.5px;
+}
+.proto--new .builder-describe {
+  min-height: 7rem;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.proto--new .btn {
+  min-height: 30px;
+  font-size: 13px;
+}
+.proto--new .builder-submit {
+  position: sticky;
+  bottom: calc(-1 * var(--space-md));
+  padding: var(--space-sm) 0;
+  border-top: var(--rule-hair) solid var(--color-rule);
+  background: var(--color-paper);
+}
+@container proto (min-width: 700px) {
+  .proto--new > .builder-new {
+    padding: var(--space-lg);
+  }
+  .proto--new .settings-section {
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: var(--space-lg);
+  }
+}
+@container proto (min-width: 900px) {
+  .proto--new .builder-title {
+    font-size: 22px;
+  }
+}
+
+/* ======================= Studio › Design ======================= */
+
+/* One slim toolbar row; the flow-diagram form opens as a popover instead of pushing the board down. */
+.design-view {
+  container: design / inline-size;
+  height: 100%;
+}
+.design-view > .design-bar {
+  position: relative;
+  z-index: 6; /* the popover sits above Excalidraw's UI layer */
+  flex-wrap: nowrap;
+  gap: var(--space-xs);
+  min-height: 44px;
+  padding: 6px var(--space-sm) 6px var(--space-md);
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+}
+.design-pick {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--color-muted);
+}
+.design-pick select {
+  min-width: 7rem;
+  max-width: 14rem;
+  height: 28px;
+  padding: 0 var(--space-xs);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-control);
+  background: var(--color-paper-2);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+.design-bar .filter-tabs {
+  flex: none;
+  padding: 2px;
+  gap: 2px;
+  background: var(--color-paper-3);
+}
+.design-bar .filter-tab {
+  min-height: 24px;
+  padding: 0 var(--space-sm);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.design-bar .filter-tab[aria-pressed="true"] {
+  box-shadow: 0 0 0 1px var(--color-rule-2);
+}
+.design-view .design-diagram {
+  position: relative;
+  flex: none;
+  margin-left: auto;
+}
+.design-view .design-diagram > summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 var(--space-sm);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-control);
+  list-style: none;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.design-view .design-diagram > summary::-webkit-details-marker {
+  display: none;
+}
+.design-view .design-diagram > summary::before {
+  content: "+";
+  margin-right: 6px;
+  color: var(--color-muted);
+}
+.design-view .design-diagram[open] > summary {
+  background: var(--color-paper-2);
+}
+.design-view .design-diagram > summary:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+.design-diagram-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-xs);
+  width: min(380px, calc(100cqi - 2 * var(--space-md)));
+  padding: var(--space-sm);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-card);
+  background: var(--color-paper-2);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+}
+.design-diagram-pop .field-group {
+  align-self: stretch;
+}
+.design-diagram-pop .btn {
+  min-height: 28px;
+  font-size: 12.5px;
+}
+/* Notes under the bar: one quiet line each. */
+.design-view > .design-status {
+  padding: 6px var(--space-md);
+  font-size: 12px;
+  line-height: 1.45;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+}
+.design-view > .design-status .btn {
+  min-height: 24px;
+  margin-left: var(--space-xs);
+  padding: 0 var(--space-xs);
+  font-size: 12px;
+}
+/* Narrow: the label goes (the select says which prototype) and the diagram button shortens. */
+@container design (max-width: 559px) {
+  .design-pick > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .design-pick select {
+    max-width: 9rem;
+  }
+  .design-diagram-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .design-view .design-diagram > summary::before {
+    margin-right: 0;
+    font-size: 15px;
+  }
+}
+
+/* ======================= Today ======================= */
+
+/* Panel (< 900px): one column, in reading order: who waits on you, who is working, the meeting,
+   today's agenda with the month beside it, then the cards. Wide keeps the calendar rail. */
+@container today (max-width: 900px) {
+  .overview > .pane-header {
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--space-xs) var(--space-sm);
+    padding: var(--space-md);
+  }
+  .overview > .pane-header > div:first-child {
+    flex: 1 1 16rem;
+    min-width: 0;
+  }
+  .overview > .pane-header .measured {
+    font-size: 11.5px;
+    color: var(--color-muted);
+  }
+  .overview .pane-header h1,
+  .overview .pane-header h1.today-hero {
+    margin-top: 2px;
+    font-size: 24px;
+    line-height: 1.15;
+    text-wrap: balance;
+    white-space: normal;
+    word-break: keep-all;
+    overflow-wrap: normal;
+  }
+  .overview > .pane-header .pane-tools {
+    gap: var(--space-xs);
+  }
+  .overview > .pane-header .btn {
+    min-height: 28px;
+    padding: 0 var(--space-sm);
+    font-size: 12.5px;
+  }
+  .overview-summary {
+    font-size: 12px;
+  }
+
+  .overview-layout {
+    flex: none;
+  }
+  .overview-main {
+    display: contents;
+  }
+  .today-queue { order: 1; }
+  .today-working { order: 2; }
+  .overview-layout .meeting-card { order: 3; }
+  .overview-rail { order: 4; }
+  .overview-grid { order: 5; flex: none; }
+
+  .today-queue {
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    gap: var(--space-xs);
+    padding: var(--space-sm) var(--space-md);
+  }
+  .today-card {
+    gap: var(--space-sm);
+    padding: 10px var(--space-sm) 10px 14px;
+  }
+  .today-card-text strong {
+    font-size: 14px;
+  }
+  .today-card .today-meta {
+    font-size: 12px;
+  }
+  .today-card .btn {
+    flex: none;
+    min-height: 28px;
+    padding: 0 var(--space-sm);
+    font-size: 12.5px;
+  }
+  .today-working {
+    padding: var(--space-sm) var(--space-md);
+  }
+  .today-working-title {
+    margin: 0 0 2px;
+    font-size: 12px;
+  }
+  .today-working button {
+    padding: 4px 0;
+    font-size: 13.5px;
+  }
+  .today-working .today-meta {
+    font-size: 12px;
+  }
+
+  .overview-layout .meeting-card {
+    gap: 6px;
+    padding: var(--space-sm) var(--space-md);
+  }
+  .overview-layout .meeting-card h2 {
+    font-size: 18px;
+    line-height: 1.25;
+  }
+  .meeting-card .btn {
+    min-height: 28px;
+    padding: 0 var(--space-sm);
+    font-size: 12.5px;
+  }
+  .meeting-card .lead,
+  .meeting-card .measured-ink {
+    font-size: 12.5px;
+  }
+
+  /* Agenda first, the month as a compact grid beside it (stacked when narrow). */
+  .overview-rail {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 260px);
+    gap: var(--rule-hair);
+  }
+  .overview-rail .agenda {
+    order: -1;
+  }
+  .overview-rail .month-cal,
+  .overview-rail .agenda {
+    padding: var(--space-sm) var(--space-md);
+  }
+  .month-cal h2,
+  .agenda h2 {
+    font-size: 14px;
+    white-space: nowrap;
+  }
+  .month-cal-day {
+    padding: 2px 0;
+    font-size: 11px;
+  }
+
+  .overview-card {
+    padding: var(--space-sm) var(--space-md);
+  }
+  .overview-card h2 {
+    font-size: 14px;
+  }
+  .overview-count {
+    font-size: 14px;
+  }
+  .overview-card .btn {
+    min-height: 28px;
+    padding: 0 var(--space-sm);
+    font-size: 12.5px;
+  }
+  .overview .record-title {
+    font-size: 13px;
+  }
+  .overview .overview-bot-title {
+    font-size: 14px;
+  }
+}
+@container today (max-width: 559px) {
+  .overview-rail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .overview .pane-header h1,
+  .overview .pane-header h1.today-hero {
+    font-size: 21px;
+  }
+  .overview-rail .month-cal {
+    max-width: 100%;
+  }
+}
+
+/* Bot rows sit in the edge-to-edge list like the other cards' rows. */
+.overview .overview-bot-item {
+  padding-inline: var(--space-md);
+}
+/* Wide: a card with more than its cell holds scrolls instead of clipping. */
+@container today (min-width: 900.02px) {
+  .overview-card {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}

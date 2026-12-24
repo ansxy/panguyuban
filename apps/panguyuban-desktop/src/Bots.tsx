@@ -15,7 +15,7 @@ import {
   CapabilityItem,
   DiscoveredCapabilities,
 } from "./api";
-import { HarnessIcon } from "./Agents";
+import { DrillBack, HarnessIcon } from "./Agents";
 import { blankBot, CRON_PRESETS, describeCron, isValidCron } from "./bots_logic";
 import { useRoster } from "./Roster";
 import { Icon } from "./ui";
@@ -304,6 +304,13 @@ export function BotsView(props: {
     getTerminalLaunch,
   } = props.state;
 
+  // In a narrow panel the list and the detail take turns (see DrillBack).
+  const [open, setOpen] = useState(false);
+  function newBot() {
+    createNew();
+    setOpen(true);
+  }
+
   async function handleOpenTerminal() {
     const launch = await getTerminalLaunch();
     if (launch) props.onOpenInTerminal(launch.cwd, launch.command);
@@ -337,7 +344,7 @@ export function BotsView(props: {
         <div className="pane-header">
           <h1>Bots</h1>
           <div className="pane-tools">
-            <button type="button" className="btn btn--primary" onClick={createNew}>
+            <button type="button" className="btn btn--primary" onClick={newBot}>
               + New bot
             </button>
           </div>
@@ -349,7 +356,7 @@ export function BotsView(props: {
             <p className="bot-muted">
               Create a specialist bot with its own skills, plugins, MCPs, agent handoff, and cron schedule.
             </p>
-            <button type="button" className="btn btn--primary" onClick={createNew}>
+            <button type="button" className="btn btn--primary" onClick={newBot}>
               Create your first bot
             </button>
           </div>
@@ -366,7 +373,10 @@ export function BotsView(props: {
                     className="ticket-row"
                     data-selected={selected ? "true" : "false"}
                     aria-current={selected ? "true" : undefined}
-                    onClick={() => selectBot(bot)}
+                    onClick={() => {
+                      selectBot(bot);
+                      setOpen(true);
+                    }}
                   >
                     <span className="ticket-row-top">
                       <span className="agents-name bot-row-title">
@@ -391,7 +401,8 @@ export function BotsView(props: {
         )}
       </section>
 
-      <section className="pane pane--detail" aria-label="Bot configuration">
+      <section className="pane pane--detail" data-drill={open ? "open" : "closed"} aria-label="Bot configuration">
+        <DrillBack open={open} label="Bots" onBack={() => setOpen(false)} />
         {!draft ? (
           <div className="bots-detail">
             <header className="bot-detail-head">

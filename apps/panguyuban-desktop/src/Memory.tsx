@@ -156,7 +156,7 @@ export function MemoryView(props: {
   const ids = statuses.filter((t) => enabled(t.id)).map((t) => t.id);
 
   return (
-    <main className="main-stage main-stage--single">
+    <main className="main-stage main-stage--single memory-hub">
       <section className="pane" aria-label="Memory">
         <div className="pane-header">
           <div>

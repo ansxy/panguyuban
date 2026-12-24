@@ -156,12 +156,16 @@ export function AgentsView(props: {
   const [tab, setTab] = useState<"sessions" | "teams" | "roster">(
     selectedId.startsWith("team:") ? "teams" : "sessions"
   );
+  // In a narrow panel the list and the detail take turns (see DrillBack).
+  const [open, setOpen] = useState(Boolean(selectedId));
   const now = useNow(5_000);
   const announcement = useWaitingAnnouncement(sessions);
 
   // Opening a session or team from elsewhere (the sidebar, a start) shows its tab.
   useEffect(() => {
-    if (selectedId) setTab(selectedId.startsWith("team:") ? "teams" : "sessions");
+    if (!selectedId) return;
+    setTab(selectedId.startsWith("team:") ? "teams" : "sessions");
+    setOpen(true);
   }, [selectedId]);
 
   useEffect(() => {
@@ -224,7 +228,14 @@ export function AgentsView(props: {
         </div>
 
         {tab === "roster" ? (
-          <RosterList roster={roster} selectedId={rosterId} onSelect={setRosterId} />
+          <RosterList
+            roster={roster}
+            selectedId={rosterId}
+            onSelect={(id) => {
+              setRosterId(id);
+              setOpen(true);
+            }}
+          />
         ) : tab === "sessions" ? (
           <>
             <FilterTabs
@@ -265,7 +276,10 @@ export function AgentsView(props: {
                             className="ticket-row"
                             data-selected={selected ? "true" : "false"}
                             aria-current={selected ? "true" : undefined}
-                            onClick={() => setSelectedId(s.session_id)}
+                            onClick={() => {
+                              setSelectedId(s.session_id);
+                              setOpen(true);
+                            }}
                           >
                             <span className="ticket-row-top">
                               <span className="agents-name">{s.name}</span>
@@ -328,7 +342,10 @@ export function AgentsView(props: {
                         className="ticket-row"
                         data-selected={selected ? "true" : "false"}
                         aria-current={selected ? "true" : undefined}
-                        onClick={() => setSelectedId("team:" + t.projectId)}
+                        onClick={() => {
+                          setSelectedId("team:" + t.projectId);
+                          setOpen(true);
+                        }}
                       >
                         <span className="ticket-row-top">
                           <span className="agents-name">{t.name}</span>
@@ -358,6 +375,7 @@ export function AgentsView(props: {
 
       <section
         className="pane pane--detail ticket-detail"
+        data-drill={open ? "open" : "closed"}
         aria-label={
           tab === "roster"
             ? "Selected specialist"
@@ -366,6 +384,7 @@ export function AgentsView(props: {
               : "Selected agent session"
         }
       >
+        <DrillBack open={open} label={tab === "roster" ? "Roster" : tab === "teams" ? "Teams" : "Sessions"} onBack={() => setOpen(false)} />
         {tab === "roster" ? (
           <RosterDetail
             roster={roster}
@@ -421,6 +440,36 @@ export function AgentsView(props: {
         )}
       </section>
     </>
+  );
+}
+
+/**
+ * The back row of a list + detail hub in a narrow panel, where the detail replaces the list.
+ * Hidden by CSS when both fit side by side. Put `data-drill="open|closed"` on the detail pane.
+ */
+export function DrillBack({ open, label, onBack }: { open: boolean; label: string; onBack: () => void }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const mounted = useRef(false);
+  // Opening moves focus here (the clicked row just disappeared); a no-op while the button is hidden.
+  useEffect(() => {
+    if (mounted.current && open) ref.current?.focus({ preventScroll: true });
+    mounted.current = true;
+  }, [open]);
+  return (
+    <button
+      ref={ref}
+      type="button"
+      className="drill-back"
+      onClick={() => {
+        const stage = ref.current?.closest(".main-stage");
+        onBack();
+        requestAnimationFrame(() =>
+          stage?.querySelector<HTMLElement>('.pane--list [aria-current="true"]')?.focus({ preventScroll: true })
+        );
+      }}
+    >
+      <span aria-hidden="true">‹</span> {label}
+    </button>
   );
 }
 

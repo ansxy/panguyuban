@@ -9,7 +9,7 @@ import {
   RuntimeSnapshot,
   runtimeSnapshot,
 } from "./api";
-import { shortPath } from "./Agents";
+import { DrillBack, shortPath } from "./Agents";
 import { FilterTabs } from "./ui";
 
 const RUNTIME_POLL_MS = 5_000;
@@ -188,6 +188,8 @@ export function RuntimeView(props: {
 
   const [containerFilter, setContainerFilter] = useState<ContainerFilter>("all");
   const [query, setQuery] = useState("");
+  // In a narrow panel the list and the detail take turns (see DrillBack).
+  const [open, setOpen] = useState(false);
   const needle = query.trim().toLowerCase();
 
   const stoppedCount = containers.length - runningContainers.length;
@@ -324,7 +326,10 @@ export function RuntimeView(props: {
                         className="ticket-row"
                         data-selected={selected ? "true" : "false"}
                         aria-current={selected ? "true" : undefined}
-                        onClick={() => setSelectedKey(`c:${c.id}`)}
+                        onClick={() => {
+                          setSelectedKey(`c:${c.id}`);
+                          setOpen(true);
+                        }}
                       >
                         <span className="ticket-row-top">
                           <span className="agents-name">{c.name}</span>
@@ -369,7 +374,10 @@ export function RuntimeView(props: {
                     className="ticket-row"
                     data-selected={selected ? "true" : "false"}
                     aria-current={selected ? "true" : undefined}
-                    onClick={() => setSelectedKey(`p:${p.pid}`)}
+                    onClick={() => {
+                      setSelectedKey(`p:${p.pid}`);
+                      setOpen(true);
+                    }}
                   >
                     <span className="ticket-row-top">
                       <span className="agents-name">
@@ -394,7 +402,8 @@ export function RuntimeView(props: {
         )}
       </section>
 
-      <section className="pane pane--detail ticket-detail" aria-label="Runtime details">
+      <section className="pane pane--detail ticket-detail" data-drill={open ? "open" : "closed"} aria-label="Runtime details">
+        <DrillBack open={open} label={tab === "containers" ? "Containers" : "Ports"} onBack={() => setOpen(false)} />
         {tab === "containers" && selectedContainer ? (
           <ContainerDetail
             item={selectedContainer}

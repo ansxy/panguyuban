@@ -28,7 +28,7 @@ import {
   type KnowledgePrefs,
   type KnowledgeProject,
 } from "./knowledge_logic";
-import { Icon } from "./ui";
+import { BackRow, Icon, MoreActions } from "./ui";
 
 type ProjectFilter = "all" | "pinned" | "folders" | "plane";
 type ItemFilter = "all" | "docs" | "notes";
@@ -193,6 +193,8 @@ export function KnowledgeView({
   const [itemQuery, setItemQuery] = useState("");
   const [itemFilter, setItemFilter] = useState<ItemFilter>("all");
   const [selected, setSelected] = useState<SelectedItem>(null);
+  // Narrow panel: one column at a time (projects › items › document); wide shows all three.
+  const [pane, setPane] = useState<"projects" | "items" | "detail">("items");
 
   const [docs, setDocs] = useState<KnowledgeDocEntry[]>([]);
   const [docsLoading, setDocsLoading] = useState(false);
@@ -365,6 +367,7 @@ export function KnowledgeView({
       hiddenIds: prev.hiddenIds.filter((x) => x !== id),
     }));
     setActiveProjectId(id);
+    setPane("items");
   }
 
   async function handleLinkFolder(project: KnowledgeProject) {
@@ -385,6 +388,7 @@ export function KnowledgeView({
       prev.map((n) => (n.projectId === oldId ? { ...n, projectId: newId } : n))
     );
     setActiveProjectId(newId);
+    setPane("items");
   }
 
   function handleTogglePin(project: KnowledgeProject) {
@@ -422,6 +426,7 @@ export function KnowledgeView({
     setNotes((prev) => [note, ...prev]);
     setSelected({ kind: "note", id: note.id });
     setNoteMode("edit");
+    setPane("detail");
   }
 
   function handleUpdateNote(id: string, patch: Partial<Pick<KnowledgeNote, "title" | "kind" | "body">>) {
@@ -434,13 +439,14 @@ export function KnowledgeView({
   function handleDeleteNote(id: string) {
     setNotes((prev) => prev.filter((n) => n.id !== id));
     setSelected(null);
+    setPane("items");
   }
 
   const showNotes = itemFilter === "all" || itemFilter === "notes";
   const showDocs = itemFilter === "all" || itemFilter === "docs";
 
   return (
-    <main className="main-stage kb-stage" aria-label="Knowledge base">
+    <main className="main-stage kb-stage" aria-label="Knowledge base" data-pane={pane}>
       {/* Column 1: Work projects */}
       <aside className="kb-projects" aria-label="Work projects">
         <div className="kb-pane-head">
@@ -504,7 +510,10 @@ export function KnowledgeView({
                   <button
                     type="button"
                     className="kb-project-select"
-                    onClick={() => setActiveProjectId(p.id)}
+                    onClick={() => {
+                      setActiveProjectId(p.id);
+                      setPane("items");
+                    }}
                   >
                     <div className="kb-project-name-line">
                       <span className="kb-project-name">{p.name}</span>
@@ -555,6 +564,7 @@ export function KnowledgeView({
 
       {/* Column 2: Knowledge strictly for the active project */}
       <section className="kb-items" aria-label="Project knowledge list">
+        <BackRow className="kb-back" label="Projects" onBack={() => setPane("projects")} />
         {!activeProject ? (
           <div className="kb-empty">
             <p>Select or add a work project to view its knowledge.</p>
@@ -645,7 +655,10 @@ export function KnowledgeView({
                           key={n.id}
                           type="button"
                           className={`kb-item-row${isActive ? " is-active" : ""}`}
-                          onClick={() => setSelected({ kind: "note", id: n.id })}
+                          onClick={() => {
+                            setSelected({ kind: "note", id: n.id });
+                            setPane("detail");
+                          }}
                         >
                           <div className="kb-item-title-line">
                             <span className="kb-item-title">{n.title || "Untitled note"}</span>
@@ -680,7 +693,10 @@ export function KnowledgeView({
                           key={d.rel_path}
                           type="button"
                           className={`kb-item-row${isActive ? " is-active" : ""}`}
-                          onClick={() => setSelected({ kind: "doc", relPath: d.rel_path })}
+                          onClick={() => {
+                            setSelected({ kind: "doc", relPath: d.rel_path });
+                            setPane("detail");
+                          }}
                         >
                           <div className="kb-item-title-line">
                             <span className="kb-item-title">{d.name}</span>
@@ -702,6 +718,11 @@ export function KnowledgeView({
 
       {/* Column 3: Document preview or Note editor */}
       <section className="kb-detail" aria-label="Knowledge viewer">
+        <BackRow
+          className="kb-back"
+          label={activeProject?.name ?? "Projects"}
+          onBack={() => setPane(activeProject ? "items" : "projects")}
+        />
         {!activeProject || !selected ? (
           <div className="kb-empty kb-empty--center">
             <p>
@@ -731,22 +752,6 @@ export function KnowledgeView({
                 >
                   {docMode === "preview" ? "Raw" : "Preview"}
                 </button>
-                {onOpenInSpaces && (
-                  <button
-                    type="button"
-                    className="btn btn--sm"
-                    onClick={() => onOpenInSpaces(activeProject.folder!)}
-                  >
-                    Open in Spaces
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn btn--sm"
-                  onClick={() => void openAgentFolder(activeProject.folder!)}
-                >
-                  Open folder
-                </button>
                 <button
                   type="button"
                   className="btn btn--sm"
@@ -756,6 +761,24 @@ export function KnowledgeView({
                 >
                   {copiedMsg === "Path copied" ? "Copied" : "Copy path"}
                 </button>
+                <MoreActions>
+                  {onOpenInSpaces && (
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() => onOpenInSpaces(activeProject.folder!)}
+                    >
+                      Open in Spaces
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    onClick={() => void openAgentFolder(activeProject.folder!)}
+                  >
+                    Open folder
+                  </button>
+                </MoreActions>
               </div>
             </header>
             <div className="kb-detail-body">
@@ -813,13 +836,15 @@ export function KnowledgeView({
                 >
                   {copiedMsg === "Note copied" ? "Copied" : "Copy"}
                 </button>
-                <button
-                  type="button"
-                  className="btn btn--sm btn--danger"
-                  onClick={() => handleDeleteNote(activeNote.id)}
-                >
-                  Delete
-                </button>
+                <MoreActions>
+                  <button
+                    type="button"
+                    className="btn btn--sm btn--danger"
+                    onClick={() => handleDeleteNote(activeNote.id)}
+                  >
+                    Delete note
+                  </button>
+                </MoreActions>
               </div>
             </header>
             <div className="kb-detail-body kb-detail-body--editor">
