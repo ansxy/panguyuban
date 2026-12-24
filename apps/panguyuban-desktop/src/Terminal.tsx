@@ -57,7 +57,7 @@ export function TerminalView(props: {
       selectionBackground: tokenColor("--color-accent-soft"),
     });
     const term = new Terminal({
-      fontFamily: 'ui-monospace, "SF Mono", Menlo, monospace',
+      fontFamily: '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace',
       fontSize: 13,
       cursorBlink: true,
       theme: theme(),
@@ -88,6 +88,8 @@ export function TerminalView(props: {
     });
     term.open(host);
     if (host.clientWidth > 0) fit.fit();
+    // webfont loads async; re-measure once it is ready
+    document.fonts.ready.then(() => host.clientWidth > 0 && fit.fit());
     termRef.current = term;
 
     let opened: number | null = null;

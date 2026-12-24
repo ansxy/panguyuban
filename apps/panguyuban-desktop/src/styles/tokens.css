@@ -5,9 +5,26 @@
   --text-display-s: 1.44rem; --text-display: 1.728rem; --text-section: 1.2rem; --text-title: 1rem; --text-lead: 1rem;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in: cubic-bezier(0.7, 0, 0.84, 0); --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --dur-micro: 120ms; --dur-short: 220ms; --dur-long: 420ms;
-  --color-error: oklch(72% 0.15 27); --color-success: oklch(76% 0.13 150);
   --container: 1440px; --gutter: 64px; --gap-columns: 32px; --section-gap-s: 120px; --section-gap: 144px; --section-gap-l: 176px;
   --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
+  --color-canvas-light: oklch(98% 0.004 250);
+  --shadow-card: none;
+  --color-paper: #141A33; --color-paper-2: #1C2445; --color-paper-3: #10152B;
+  --color-ink: #ECE6D6; --color-ink-2: #C9CDE3; --color-muted: #A3A9C9;
+  --color-rule: #232C52; --color-rule-2: #3A4580;
+  --color-accent: #8E9BFF; --color-accent-ink: #10152B; --color-accent-soft: #263059; --color-focus: #AEB8FF;
+  --color-cool: #AEB8FF; --color-cool-soft: #263059;
+  --color-ok: #7FD4A1; --color-ok-soft: #17332A; --color-bad: #F2857A; --color-bad-soft: #3A2230; --color-error: #F2857A; --color-success: #7FD4A1;
+  --color-attention: #F07A95; --color-attention-soft: #3A2440; --color-attention-ink: #F5A6B8;
+  --color-json-key: #AEB8FF; --color-json-string: #9BE3B6; --color-json-number: #F5C77E; --color-json-bool: #D7A6FF; --color-json-null: #F2857A; --color-json-punct: var(--color-muted);
+  --font-display: "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif; --font-body: var(--font-display);
+  --font-outlier: "JetBrains Mono", ui-monospace, monospace;
+  --radius-card: 12px; --radius-pill: 999px; --radius-control: 8px;
+  --tracking-display: -0.025em; --display-weight: 700;
+}
+
+:root[data-theme="console"] {
+  --color-error: oklch(72% 0.15 27); --color-success: oklch(76% 0.13 150);
   --color-paper: oklch(17% 0.008 250); --color-paper-2: oklch(21% 0.009 250); --color-paper-3: oklch(13.5% 0.007 250);
   --color-ink: oklch(90% 0.006 250); --color-ink-2: oklch(78% 0.008 250); --color-muted: oklch(71% 0.01 250);
   --color-rule: oklch(34% 0.01 250); --color-rule-2: oklch(46% 0.012 250);
@@ -15,15 +32,16 @@
   --color-cool: oklch(77% 0.12 245); --color-cool-soft: oklch(29% 0.05 245);
   --color-ok: oklch(76% 0.15 150); --color-ok-soft: oklch(24.5% 0.03 150); --color-bad: oklch(70% 0.17 25); --color-bad-soft: oklch(24.5% 0.035 25);
   --color-json-key: oklch(78% 0.13 235); --color-json-string: oklch(78% 0.13 148); --color-json-number: oklch(82% 0.15 75); --color-json-bool: oklch(76% 0.15 310); --color-json-null: oklch(72% 0.15 25); --color-json-punct: var(--color-muted);
-  --color-canvas-light: oklch(98% 0.004 250);
   --font-display: "Host Grotesk", ui-sans-serif, system-ui, sans-serif; --font-body: var(--font-display);
   --font-outlier: "Atkinson Hyperlegible Mono", ui-monospace, monospace;
   --radius-card: 0; --radius-pill: 0; --rule-hair: 1px;
-  --shadow-card: none;
-  --tracking-display: -0.03em; --display-weight: 500;
+  
+  --color-attention: oklch(70% 0.17 355); --color-attention-soft: oklch(27% 0.06 355); --color-attention-ink: oklch(82% 0.1 355);
+  --radius-control: 0;
 }
 
 :root[data-theme="dracula"] {
+  --color-attention: #ff79c6; --color-attention-soft: #4a2b46; --color-attention-ink: #ffa6d9;
   --color-paper: #282a36;
   --color-paper-2: #303241;
   --color-paper-3: #21222c;
@@ -47,6 +65,7 @@
 }
 
 :root[data-theme="gruvbox"] {
+  --color-attention: #d3869b; --color-attention-soft: #4a2f3a; --color-attention-ink: #e8a9bb;
   --color-paper: #282828;
   --color-paper-2: #32302f;
   --color-paper-3: #1d2021;
@@ -70,6 +89,7 @@
 }
 
 :root[data-theme="nord"] {
+  --color-attention: #b48ead; --color-attention-soft: #40364a; --color-attention-ink: #d0b3cb;
   --color-paper: #2e3440;
   --color-paper-2: #353c4a;
   --color-paper-3: #272c36;
@@ -93,6 +113,7 @@
 }
 
 :root[data-theme="tokyo-night"] {
+  --color-attention: #bb9af7; --color-attention-soft: #33284d; --color-attention-ink: #d3bdfa;
   --color-paper: #1a1b26;
   --color-paper-2: #20222f;
   --color-paper-3: #16161e;

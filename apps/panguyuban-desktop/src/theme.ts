@@ -1,6 +1,7 @@
-// Colour themes: tokens.css has one :root[data-theme] block per slug; "" is the default Console theme.
+// Colour themes: tokens.css has one :root[data-theme] block per slug; "" is the default Tarum theme.
 export const THEMES = [
-  { value: "", label: "Console" },
+  { value: "", label: "Tarum" },
+  { value: "console", label: "Console" },
   { value: "dracula", label: "Dracula" },
   { value: "gruvbox", label: "Gruvbox" },
   { value: "nord", label: "Nord" },
