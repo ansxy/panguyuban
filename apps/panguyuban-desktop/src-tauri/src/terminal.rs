@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
@@ -18,7 +19,116 @@ const PTY_QUEUE_CHUNKS: usize = 32;
 /// Max bytes returned by a single `term_read` IPC call (keeps WKWebView buffers small).
 const MAX_READ_BATCH_BYTES: usize = 64 * 1024;
 
+/// tmux server socket name, so Panguyuban's sessions never mix with the user's own tmux.
+const TMUX_SOCKET: &str = "panguyuban";
+
+const TMUX_CONF: &str = "set -g status off
+set -g mouse on
+set -g history-limit 50000
+set -sg escape-time 0
+set -g default-terminal \"xterm-256color\"
+set -as terminal-features \",xterm-256color:RGB\"
+set -g focus-events on
+set -g allow-rename off
+set -g set-titles off
+setw -g aggressive-resize on
+set -g window-size latest
+";
+#[cfg(target_os = "macos")]
+const TMUX_CONF_MAC: &str = "bind -T copy-mode MouseDragEnd1Pane send -X copy-pipe-and-cancel pbcopy
+bind -T copy-mode-vi MouseDragEnd1Pane send -X copy-pipe-and-cancel pbcopy
+";
+
+/// The tmux binary, if any (Unix only). GUI apps have a minimal PATH, so check the usual spots first.
+fn tmux() -> Option<&'static PathBuf> {
+    static TMUX: OnceLock<Option<PathBuf>> = OnceLock::new();
+    TMUX.get_or_init(|| {
+        if cfg!(windows) {
+            return None;
+        }
+        ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file())
+            .or_else(|| {
+                std::env::var_os("PATH").and_then(|path| {
+                    std::env::split_paths(&path).map(|d| d.join("tmux")).find(|p| p.is_file())
+                })
+            })
+    })
+    .as_ref()
+}
+
+/// Session names end up in tmux args: only `[A-Za-z0-9-]`, 1..=64.
+fn valid_session(name: &str) -> bool {
+    (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn tmux_cmd(tmux: &PathBuf) -> Command {
+    let mut c = Command::new(tmux);
+    c.args(["-L", TMUX_SOCKET]);
+    c
+}
+
+/// Writes the tmux config next to the app's data (rewritten if it changed) and returns its path.
+fn tmux_conf() -> Result<PathBuf, String> {
+    let dir = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("panguyuban");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("tmux.conf");
+    #[allow(unused_mut)]
+    let mut conf = TMUX_CONF.to_string();
+    #[cfg(target_os = "macos")]
+    conf.push_str(TMUX_CONF_MAC);
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(conf.as_str()) {
+        std::fs::write(&path, conf).map_err(|e| e.to_string())?;
+    }
+    Ok(path)
+}
+
+/// Ends a tmux session; errors (no such session, no server) are ignored.
+pub fn kill_session(name: &str) -> Result<(), String> {
+    if !valid_session(name) {
+        return Err("invalid session name".into());
+    }
+    if let Some(t) = tmux() {
+        let _ = tmux_cmd(t).args(["kill-session", "-t", &format!("={name}")]).output();
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct TmuxSession {
+    pub name: String,
+    pub cwd: String,
+}
+
+/// Running tmux sessions with their folders; empty when tmux or its server is absent.
+pub fn list_sessions() -> Vec<TmuxSession> {
+    let Some(t) = tmux() else { return vec![] };
+    let Ok(out) = tmux_cmd(t).args(["list-sessions", "-F", "#{session_name}\t#{pane_current_path}"]).output() else {
+        return vec![];
+    };
+    if !out.status.success() {
+        return vec![];
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(name, _)| valid_session(name))
+        .map(|(name, cwd)| TmuxSession { name: name.into(), cwd: cwd.into() })
+        .collect()
+}
+
+#[derive(Debug, Serialize)]
+pub struct Opened {
+    pub id: u32,
+    /// The tmux session was already running, so the pane shows live state.
+    pub attached: bool,
+}
+
 struct Session {
+    /// The tmux pane's shell, when this terminal runs in tmux.
+    pane_pid: Option<i32>,
     master: Box<dyn MasterPty + Send>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
@@ -56,20 +166,50 @@ fn size(cols: u16, rows: u16) -> PtySize {
 
 impl Terminals {
     /// Starts `$SHELL -l` in `cwd` (`~` allowed; home when it is not an existing dir).
-    pub fn open(&self, cols: u16, rows: u16, cwd: &str) -> Result<u32, String> {
+    /// With a `session` name and tmux installed, runs inside that tmux session (created if new).
+    pub fn open(&self, cols: u16, rows: u16, cwd: &str, session: Option<String>) -> Result<Opened, String> {
+        let tmux = match &session {
+            Some(name) if !valid_session(name) => return Err("invalid session name".into()),
+            Some(_) => tmux(),
+            None => None,
+        };
         let pair = native_pty_system()
             .openpty(size(cols, rows))
             .map_err(|e| e.to_string())?;
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-        let mut cmd = CommandBuilder::new(shell);
-        cmd.arg("-l");
-        cmd.env("TERM", "xterm-256color");
         let cwd = expand_home(cwd);
-        match (cwd.is_absolute() && cwd.is_dir(), dirs::home_dir()) {
-            (true, _) => cmd.cwd(&cwd),
-            (false, Some(home)) => cmd.cwd(home),
-            (false, None) => {}
-        }
+        let dir = match (cwd.is_absolute() && cwd.is_dir(), dirs::home_dir()) {
+            (true, _) => Some(cwd),
+            (false, home) => home,
+        };
+        let mut attached = false;
+        let mut cmd = match (tmux, &session) {
+            (Some(tmux), Some(name)) => {
+                attached = tmux_cmd(tmux)
+                    .args(["has-session", "-t", &format!("={name}")])
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+                let mut c = CommandBuilder::new(tmux);
+                c.args(["-L", TMUX_SOCKET, "-f"]);
+                c.arg(tmux_conf()?);
+                c.args(["new-session", "-A", "-s", name]);
+                if let Some(d) = &dir {
+                    c.arg("-c");
+                    c.arg(d);
+                }
+                c
+            }
+            _ => {
+                let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+                let mut c = CommandBuilder::new(shell);
+                c.arg("-l");
+                if let Some(d) = &dir {
+                    c.cwd(d);
+                }
+                c
+            }
+        };
+        cmd.env("TERM", "xterm-256color");
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
 
@@ -86,15 +226,31 @@ impl Terminals {
             }
         });
 
+        // The pane's shell pid, for `info`; the server may need a moment to create the session.
+        let pane_pid = tmux.zip(session.as_deref()).and_then(|(t, name)| {
+            for _ in 0..40 {
+                let out = tmux_cmd(t)
+                    .args(["display-message", "-p", "-t", &format!("={name}:"), "#{pane_pid}"])
+                    .output()
+                    .ok()?;
+                if let Ok(pid) = String::from_utf8_lossy(&out.stdout).trim().parse::<i32>() {
+                    return Some(pid);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            None
+        });
+
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let session = Session {
+            pane_pid,
             master: pair.master,
             writer: Arc::new(Mutex::new(writer)),
             child,
             output: Arc::new(tokio::sync::Mutex::new(rx)),
         };
         self.sessions.lock().map_err(|e| e.to_string())?.insert(id, session);
-        Ok(id)
+        Ok(Opened { id, attached })
     }
 
     /// Waits for the next output, batching up to `MAX_READ_BATCH_BYTES` so IPC responses stay bounded.
@@ -140,7 +296,12 @@ impl Terminals {
         let pid = {
             let sessions = self.sessions.lock().map_err(|e| e.to_string())?;
             let session = sessions.get(&id).ok_or("terminal is closed")?;
-            session.master.process_group_leader().ok_or("no foreground process")?
+            match session.pane_pid {
+                // Under tmux the PTY's leader is the tmux client; the pane's own terminal knows the real foreground group.
+                Some(pane) => Some(foreground_pgid(pane).filter(|g| *g > 0).unwrap_or(pane)),
+                None => session.master.process_group_leader(),
+            }
+            .ok_or("no foreground process")?
         };
         let cwd = proc_cwd(pid);
         let cwd = match dirs::home_dir().and_then(|h| cwd.strip_prefix(h.to_str()?).map(str::to_string)) {
@@ -150,11 +311,12 @@ impl Terminals {
         Ok(TermInfo { command: proc_name(pid), cwd, pgid: pid })
     }
 
+    /// Detaches only: the PTY client dies, a tmux session keeps running (see `kill_session`).
     pub fn close(&self, id: u32) {
         let Some(session) = self.sessions.lock().ok().and_then(|mut s| s.remove(&id)) else {
             return;
         };
-        let Session { master, writer, mut child, output } = session;
+        let Session { master, writer, mut child, output, .. } = session;
         let _ = child.kill();
         drop(writer);
         drop(master);
@@ -163,6 +325,29 @@ impl Terminals {
             let _ = child.wait();
         });
     }
+}
+
+/// Foreground process group of the terminal `pid` is attached to; no subprocess, cheap to poll.
+#[cfg(target_os = "macos")]
+fn foreground_pgid(pid: i32) -> Option<i32> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&info) as i32;
+    let n = unsafe {
+        libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size)
+    };
+    (n == size).then_some(info.e_tpgid as i32)
+}
+
+#[cfg(target_os = "linux")]
+fn foreground_pgid(pid: i32) -> Option<i32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Fields after the last ')' (the command may contain spaces/parens): state ppid pgrp session tty_nr tpgid.
+    stat.rsplit_once(')')?.1.split_whitespace().nth(5)?.parse().ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn foreground_pgid(_pid: i32) -> Option<i32> {
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -307,7 +492,7 @@ mod tests {
     #[tokio::test]
     async fn runs_the_shell_and_reports_exit() {
         let terms = Terminals::default();
-        let id = terms.open(80, 24, "/").unwrap();
+        let id = terms.open(80, 24, "/", None).unwrap().id;
         terms.write(id, "echo pan-$((40+2)); exit\n").unwrap();
         let mut seen = String::new();
         while let Some(chunk) = terms.read(id).await.unwrap() {
@@ -346,7 +531,7 @@ mod tests {
     #[tokio::test]
     async fn reports_the_foreground_program_and_folder() {
         let terms = Terminals::default();
-        let id = terms.open(80, 24, "/tmp").unwrap();
+        let id = terms.open(80, 24, "/tmp", None).unwrap().id;
         terms.write(id, "exec sleep 5\n").unwrap();
         let mut info = terms.info(id).unwrap();
         for _ in 0..50 {
@@ -366,7 +551,7 @@ mod tests {
     #[tokio::test]
     async fn bounds_each_read_batch_and_delivers_large_output_intact() {
         let terms = Terminals::default();
-        let id = terms.open(80, 24, "/").unwrap();
+        let id = terms.open(80, 24, "/", None).unwrap().id;
         // ~512 KB of output, larger than both the queue and single-batch cap.
         terms
             .write(id, "stty -onlcr; yes 0123456789abcdef | head -c 524288; exit\n")
@@ -391,7 +576,7 @@ mod tests {
     #[tokio::test]
     async fn closing_under_heavy_output_does_not_hang() {
         let terms = Terminals::default();
-        let id = terms.open(80, 24, "/").unwrap();
+        let id = terms.open(80, 24, "/", None).unwrap().id;
         terms.write(id, "yes 0123456789abcdef\n").unwrap();
         // Wait until the shell starts emitting so the bounded queue fills up.
         let chunk = terms.read(id).await.unwrap().unwrap();
@@ -399,5 +584,55 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         terms.close(id);
         assert!(terms.read(id).await.is_err());
+    }
+
+    #[test]
+    fn session_names_are_validated() {
+        for bad in ["a b", "=x", "x;rm", "", "a:b", &"x".repeat(65)] {
+            assert!(!valid_session(bad), "{bad:?} should be rejected");
+            assert!(Terminals::default().open(80, 24, "/", Some(bad.into())).is_err());
+            assert!(kill_session(bad).is_err());
+        }
+        assert!(valid_session("0c22040c-b395-480d-82fc-52a63414c868"));
+    }
+
+    #[tokio::test]
+    async fn tmux_session_survives_detach_and_reattaches() {
+        if tmux().is_none() {
+            return;
+        }
+        let name = format!("pan-test-{}", std::process::id());
+        let terms = Terminals::default();
+        let first = terms.open(80, 24, "/tmp", Some(name.clone())).unwrap();
+        assert!(!first.attached);
+        terms.write(first.id, "echo hi-$((20+1))\n").unwrap();
+        let mut seen = String::new();
+        while !seen.contains("hi-21") {
+            let chunk = tokio::time::timeout(std::time::Duration::from_secs(10), terms.read(first.id))
+                .await
+                .expect("timed out waiting for output")
+                .unwrap()
+                .expect("terminal ended");
+            seen.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        // Under tmux the foreground program comes from the pane's terminal, not the tmux client.
+        terms.write(first.id, "exec sleep 30\n").unwrap();
+        for _ in 0..50 {
+            if terms.info(first.id).unwrap().command == "sleep" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert_eq!(terms.info(first.id).unwrap().command, "sleep");
+        terms.close(first.id);
+
+        let has = |n: &str| list_sessions().iter().any(|s| s.name == n);
+        assert!(has(&name), "session should outlive the detached client");
+        let again = terms.open(80, 24, "/tmp", Some(name.clone())).unwrap();
+        assert!(again.attached);
+        terms.close(again.id);
+
+        kill_session(&name).unwrap();
+        assert!(!has(&name));
     }
 }

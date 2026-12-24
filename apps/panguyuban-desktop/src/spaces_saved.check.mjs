@@ -6,6 +6,7 @@ import {
   moveLeafToEdge,
   parseSaved,
   resumeCommand,
+  sessionNames,
   snapshot,
   splitLeafAtEdge,
   viewSectionsIn,
@@ -88,3 +89,17 @@ assert.equal(computeDropEdge(box, 300, 60), "top");
 assert.equal(computeDropEdge(box, 300, 240), "bottom");
 
 console.log("spaces_saved: ok");
+
+// A tmux session name survives snapshot in every branch, and only a safe name survives parsing.
+const SN = "0c22040c-b395-480d-82fc-52a63414c868";
+const withSession = { dir: "row", a: { pane: "t3", cwd: "~", session: SN }, b: { pane: "t4", cwd: "~", session: "b-1" } };
+root = snapshot([space(withSession)], "t1", { cwd: {}, group: {} }, []).spaces[0].tabs[0].root;
+assert.equal(root.a.session, SN);
+root = snapshot([space(withSession)], "t1", { cwd: { t3: "~/x" }, group: { t3: 500, t4: 9 } }, [agent("claude", 500)]).spaces[0].tabs[0].root;
+assert.equal(root.a.session, SN);
+assert.equal(root.b.session, "b-1");
+assert.deepEqual([...sessionNames([space(withSession)])].sort(), ["b-1", SN].sort());
+const parsed = parseSaved(JSON.stringify({ spaces: [space({ dir: "row", a: { pane: "t3", cwd: "~", session: SN }, b: { pane: "t4", cwd: "~", session: "x; rm" } })], activeId: "t1" }));
+assert.equal(parsed.spaces[0].tabs[0].root.a.session, SN);
+assert.equal(parsed.spaces[0].tabs[0].root.b.session, undefined);
+assert.equal("session" in parsed.spaces[0].tabs[0].root.b, false);

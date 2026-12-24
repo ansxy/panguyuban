@@ -524,12 +524,35 @@ export async function builderDesign(args: {
   throw new Error("A real agent needs the desktop app");
 }
 
-/** Starts the user's login shell on a PTY and returns its id. */
-export async function termOpen(cols: number, rows: number, cwd: string): Promise<number> {
+/**
+ * Starts the user's login shell on a PTY and returns its id. With `session`, the shell runs in a
+ * tmux session of that name when tmux exists; `attached` says it was already running.
+ */
+export async function termOpen(
+  cols: number,
+  rows: number,
+  cwd: string,
+  session?: string,
+): Promise<{ id: number; attached: boolean }> {
   if (window.__TAURI_INTERNALS__?.invoke) {
-    return window.__TAURI_INTERNALS__.invoke<number>("term_open", { cols, rows, cwd });
+    return window.__TAURI_INTERNALS__.invoke<{ id: number; attached: boolean }>("term_open", { cols, rows, cwd, session });
   }
   throw new Error("The terminal needs the desktop app");
+}
+
+/** Ends a tmux session (the pane was closed by the user); no-op without the desktop app. */
+export async function termKillSession(name: string): Promise<void> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<void>("term_kill_session", { name });
+  }
+}
+
+/** tmux sessions still running, with their folders; empty without the desktop app or tmux. */
+export async function termSessions(): Promise<{ name: string; cwd: string }[]> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<{ name: string; cwd: string }[]>("term_sessions");
+  }
+  return [];
 }
 
 // The rest only run after termOpen succeeded, so Tauri is there.

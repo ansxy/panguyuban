@@ -18,6 +18,9 @@ export function TerminalView(props: {
   cwd: string;
   /** A command typed into the shell once, when it opens. */
   run?: string;
+  /** The tmux session this pane shows; one is made and reported via `onSession` when absent. */
+  session?: string;
+  onSession?: (name: string) => void;
   focused: boolean;
   onFocus: () => void;
   /** The shell's folder and foreground process, so the space can follow it and save it. */
@@ -36,6 +39,12 @@ export function TerminalView(props: {
   onCloseRef.current = props.onClose;
   const onInfoRef = useRef(props.onInfo);
   onInfoRef.current = props.onInfo;
+  const sessionRef = useRef(props.session);
+  const fresh = !sessionRef.current;
+  if (fresh) sessionRef.current = crypto.randomUUID();
+  useEffect(() => {
+    if (fresh) props.onSession?.(sessionRef.current!);
+  }, []);
   const cwdRef = useRef(props.cwd);
   cwdRef.current = info?.cwd || props.cwd;
 
@@ -82,6 +91,7 @@ export function TerminalView(props: {
     termRef.current = term;
 
     let opened: number | null = null;
+    let attached = false;
     let disposed = false;
     let resolvePendingWrite: (() => void) | null = null;
 
@@ -105,14 +115,19 @@ export function TerminalView(props: {
 
     (async () => {
       try {
-        opened = await termOpen(term.cols, term.rows, props.cwd);
+        const res = await termOpen(term.cols, term.rows, props.cwd, sessionRef.current);
+        opened = res.id;
+        attached = res.attached;
       } catch (err) {
         term.write(`\x1b[31m${String(err)}\x1b[0m\r\n`);
         return;
       }
       if (disposed) return void termClose(opened);
       setId(opened);
-      if (props.run && !ranRef.current) {
+      if (attached) {
+        // The agent kept running: nothing to type, just have tmux redraw at this size.
+        termResize(opened, term.cols, term.rows);
+      } else if (props.run && !ranRef.current) {
         ranRef.current = true;
         termWrite(opened, props.run + "\r");
       }

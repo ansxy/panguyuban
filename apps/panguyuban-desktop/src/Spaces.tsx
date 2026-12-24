@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { type AgentSession, SpaceStatus, spaceStatus, type TermInfo } from "./api";
+import { type AgentSession, SpaceStatus, spaceStatus, type TermInfo, termKillSession, termSessions } from "./api";
 import { HarnessIcon, shortModel, STATUS } from "./Agents";
 import {
   computeDropEdge,
@@ -16,6 +16,7 @@ import {
   type PaneNode,
   type PaneSplit,
   parseSaved,
+  sessionNames,
   snapshot,
   type Space,
   type SpaceViewSection,
@@ -172,6 +173,40 @@ export function useSpaces(sessions: AgentSession[], enabled = true) {
     return () => clearTimeout(timer);
   }, [enabled, list, active?.id, paneCwd, paneGroup, sessions]);
 
+  // Terminals live in tmux sessions that outlive the app, so removing one from the layout
+  // (close pane/tab/space) is what ends it. `ready` holds this off until the restore is settled.
+  const listRef = useRef(list);
+  listRef.current = list;
+  const knownSessions = useRef(new Set<string>());
+  const ready = useRef(false);
+  useEffect(() => {
+    const now = sessionNames(list);
+    if (ready.current) knownSessions.current.forEach((n) => now.has(n) || void termKillSession(n).catch(() => {}));
+    knownSessions.current = now;
+  }, [list]);
+
+  // Once after restore: sessions still running in tmux but missing from the layout come back as spaces.
+  useEffect(() => {
+    if (!enabled) return;
+    termSessions()
+      .then((all) => {
+        const known = sessionNames(listRef.current);
+        const orphans = all.filter((o) => !known.has(o.name));
+        if (orphans.length === 0) return;
+        const spaces = orphans.map((o): Space => {
+          const pane = newId();
+          const tab: TermTab = { id: newId(), root: { pane, cwd: o.cwd || HOME, session: o.name }, focused: pane };
+          return { id: newId(), tabs: [tab], activeTab: tab.id };
+        });
+        setList((cur) => [...cur, ...spaces]);
+      })
+      .catch(() => {})
+      .finally(() => {
+        ready.current = true;
+        knownSessions.current = sessionNames(listRef.current);
+      });
+  }, [enabled]);
+
   const cwds = [...new Set(list.map(cwdOf))];
   useEffect(() => {
     if (!enabled) return;
@@ -311,7 +346,7 @@ export function useSpaces(sessions: AgentSession[], enabled = true) {
 
       const movedLeaf: PaneLeaf = isViewLeaf(sourceLeaf)
         ? sourceLeaf
-        : { pane: sourceLeaf.pane, cwd: paneCwd[srcPaneId] ?? sourceLeaf.cwd };
+        : { pane: sourceLeaf.pane, cwd: paneCwd[srcPaneId] ?? sourceLeaf.cwd, session: sourceLeaf.session };
 
       return all
         .map((s) => {
@@ -402,6 +437,12 @@ export function useSpaces(sessions: AgentSession[], enabled = true) {
     selectTab: (tabId: string) => active && updateSpace(active.id, (s) => ({ ...s, activeTab: tabId })),
     closeTab: (tabId: string) => active && updateTab(active.id, tabId, () => null),
     split,
+    setSession: (spaceId: string, tabId: string, paneId: string, name: string) =>
+      updateTab(spaceId, tabId, (t) => {
+        const leaf = findLeaf(t.root, paneId);
+        if (!leaf || isViewLeaf(leaf) || leaf.session === name) return t;
+        return { ...t, root: mapPane(t.root, paneId, (l) => ({ ...l, session: name })) ?? t.root };
+      }),
     splitWithSection,
     dropSectionOnSpace,
     movePane,
@@ -794,6 +835,8 @@ export function TerminalStages(props: {
                       <TerminalView
                         cwd={leaf.cwd}
                         run={leaf.run}
+                        session={leaf.session}
+                        onSession={(name) => spaces.setSession(space.id, tab.id, leaf.pane, name)}
                         focused={visible && tab.focused === leaf.pane}
                         onFocus={() => spaces.focusPane(space.id, tab.id, leaf.pane)}
                         onInfo={(info) => spaces.reportInfo(leaf.pane, info)}

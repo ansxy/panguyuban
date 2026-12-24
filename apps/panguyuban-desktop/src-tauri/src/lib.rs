@@ -815,8 +815,20 @@ fn term_open(
     cols: u16,
     rows: u16,
     cwd: String,
-) -> Result<u32, String> {
-    terms.open(cols, rows, &cwd)
+    session: Option<String>,
+) -> Result<terminal::Opened, String> {
+    terms.open(cols, rows, &cwd, session)
+}
+
+/// Ends a tmux-backed terminal for good (the user closed it).
+#[tauri::command]
+fn term_kill_session(name: String) -> Result<(), String> {
+    terminal::kill_session(&name)
+}
+
+#[tauri::command]
+fn term_sessions() -> Vec<terminal::TmuxSession> {
+    terminal::list_sessions()
 }
 
 /// Next chunk of shell output as raw bytes; an empty buffer means the shell exited.
@@ -1283,6 +1295,8 @@ pub fn run() {
             term_write,
             term_resize,
             term_close,
+            term_kill_session,
+            term_sessions,
             term_info,
             term_open_target,
             space_status,
