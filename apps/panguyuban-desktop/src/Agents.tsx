@@ -6,6 +6,8 @@ import {
   agentUsage,
   killAgent,
   openAgentFolder,
+  Quota,
+  QuotaGroup,
   QuotaWindow,
   revealAgent,
   TokenWindow,
@@ -794,6 +796,14 @@ function UsageMeters({
 const FIVE_HOUR_MS = 5 * 3600e3;
 const WEEK_MS = 7 * 24 * 3600e3;
 
+/** The quota to headline: the harness-wide one, else its most-used model group (Antigravity reports per group). */
+function headlineQuota(quota: Quota | null): { five: QuotaWindow | null; week: QuotaWindow | null } {
+  if (!quota) return { five: null, week: null };
+  const most = (pick: (g: QuotaGroup) => QuotaWindow | null) =>
+    quota.groups.map(pick).reduce<QuotaWindow | null>((a, b) => (b && (!a || b.used_pct > a.used_pct) ? b : a), null);
+  return { five: quota.five_hour ?? most((g) => g.five_hour), week: quota.week ?? most((g) => g.week) };
+}
+
 function presetFor(harness: Harness, presets: Record<Harness, string>) {
   return PRESETS[harness].find((p) => p.name === presets[harness]) ?? PRESETS[harness][0];
 }
@@ -855,8 +865,9 @@ export function AgentFooter(props: {
         <div className="footer-limits">
           {props.agents.usage.map((report) => {
             const preset = presetFor(report.harness, props.agents.presets);
-            const five = meterMetrics(report.five_hour, preset.fiveHour, FIVE_HOUR_MS, now, report.quota?.five_hour);
-            const week = meterMetrics(report.week, preset.week, WEEK_MS, now, report.quota?.week);
+            const q = headlineQuota(report.quota);
+            const five = meterMetrics(report.five_hour, preset.fiveHour, FIVE_HOUR_MS, now, q.five);
+            const week = meterMetrics(report.week, preset.week, WEEK_MS, now, q.week);
             const label = report.harness === "claude" ? "Claude" : "Antigravity";
             const source = report.quota ? "/usage" : preset.name;
             const fiveReset = five.resetIn !== null && five.resetIn > 0 ? ` ${duration(five.resetIn)}` : "";
@@ -885,11 +896,11 @@ export function AgentFooter(props: {
                   />
                 </span>
                 <span className="footer-stat">
-                  {five.pct}%{fiveReset && <span className="footer-reset">{fiveReset}</span>}
+                  <span className="footer-reset">5h </span>{five.pct}%{fiveReset && <span className="footer-reset">{fiveReset}</span>}
                 </span>
                 <span className="footer-sep" aria-hidden="true">·</span>
                 <span className="footer-stat">
-                  {week.pct}%{weekReset && <span className="footer-reset">{weekReset}</span>}
+                  <span className="footer-reset">wk </span>{week.pct}%{weekReset && <span className="footer-reset">{weekReset}</span>}
                 </span>
               </button>
             );
@@ -907,6 +918,41 @@ export function AgentFooter(props: {
         </div>
       )}
     </footer>
+  );
+}
+
+/** Claude and Antigravity limits at a glance, pinned at the foot of the workbench explorer. */
+export function LimitsPanel({ agents }: { agents: AgentsState }) {
+  const now = useNow(30_000);
+  if (!agents.usage.length) return null;
+  return (
+    <section className="limits-panel" aria-label="Agent limits">
+      {agents.usage.map((report) => {
+        const preset = presetFor(report.harness, agents.presets);
+        const label = report.harness === "claude" ? "Claude" : "Antigravity";
+        const groups = report.quota?.groups ?? [];
+        // One row per model group when the harness reports several (Antigravity), else the harness itself.
+        const rows = groups.length > 1
+          ? groups.map((g) => ({ name: g.name, five: g.five_hour, week: g.week }))
+          : [{ name: "", five: report.quota?.five_hour ?? null, week: report.quota?.week ?? null }];
+        return (
+          <div key={report.harness} className="limits-harness">
+            <h3 className="limits-title">
+              <HarnessIcon harness={report.harness} size={13} />
+              {label}
+              <span className="limits-source">{report.quota ? "/usage" : preset.name}</span>
+            </h3>
+            {rows.map((row) => (
+              <div key={row.name} className="limits-group">
+                {row.name && <div className="limits-group-name">{row.name}</div>}
+                <Meter label="5 hours" window={report.five_hour} quota={row.five} limit={preset.fiveHour} resetAfterMs={FIVE_HOUR_MS} now={now} />
+                <Meter label="Week" window={report.week} quota={row.week} limit={preset.week} resetAfterMs={WEEK_MS} now={now} />
+              </div>
+            ))}
+          </div>
+        );
+      })}
+    </section>
   );
 }
 
