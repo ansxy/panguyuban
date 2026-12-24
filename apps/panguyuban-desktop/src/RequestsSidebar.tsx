@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { openAgentFolder, pickLocalPath } from "./api";
-import { VarInput } from "./RequestsControls";
+import { Dialog, VarInput } from "./RequestsControls";
 import { buildVariableMap, hasLiteralCredential, searchWorkspaceTree, type VarMap } from "./requests_logic";
 import type {
   AuthConfig,
@@ -433,8 +433,7 @@ export function RequestsSidebar({ requests, filterInputRef, width }: SidebarProp
       </div>
 
       {creating && (
-        <div className="req-modal-backdrop" onClick={() => setCreating(null)}>
-          <form className="req-modal req-modal--sm" onClick={(e) => e.stopPropagation()} onSubmit={submitCreate}>
+        <Dialog onClose={() => setCreating(null)} className="req-modal req-modal--sm" onSubmit={submitCreate}>
             <h3>
               {creating.kind === "collection"
                 ? "New Collection"
@@ -457,13 +456,11 @@ export function RequestsSidebar({ requests, filterInputRef, width }: SidebarProp
                 Create
               </button>
             </div>
-          </form>
-        </div>
+        </Dialog>
       )}
 
       {confirmDelete && (
-        <div className="req-modal-backdrop" onClick={() => setConfirmDelete(null)}>
-          <div className="req-modal req-modal--sm" onClick={(e) => e.stopPropagation()}>
+        <Dialog onClose={() => setConfirmDelete(null)} className="req-modal req-modal--sm">
             <h3>Delete “{confirmDelete.name}”?</h3>
             <p className="req-note">
               This removes <code>{confirmDelete.relPath}</code> from disk.
@@ -484,8 +481,7 @@ export function RequestsSidebar({ requests, filterInputRef, width }: SidebarProp
                 Delete
               </button>
             </div>
-          </div>
-        </div>
+        </Dialog>
       )}
 
       {editingNode && (
@@ -554,8 +550,7 @@ function NodeSettingsModal(props: {
   }
 
   return (
-    <div className="req-modal-backdrop" onClick={props.onClose}>
-      <form className="req-modal req-modal--md" onClick={(e) => e.stopPropagation()} onSubmit={save}>
+    <Dialog onClose={props.onClose} className="req-modal req-modal--md" onSubmit={save}>
         <h3>{isCol ? "Collection Settings" : "Folder Settings"}</h3>
         <div className="req-field">
           <label>Name</label>
@@ -588,8 +583,7 @@ function NodeSettingsModal(props: {
             Save
           </button>
         </div>
-      </form>
-    </div>
+    </Dialog>
   );
 }
 
@@ -811,8 +805,7 @@ export function RequestsQuickJumpModal(props: {
   }
 
   return (
-    <div className="req-modal-backdrop" onClick={props.onClose}>
-      <div className="req-modal req-modal--quickjump" onClick={(e) => e.stopPropagation()}>
+    <Dialog onClose={props.onClose} className="req-modal req-modal--quickjump">
         <input
           autoFocus
           className="req-quickjump-input"
@@ -865,7 +858,6 @@ export function RequestsQuickJumpModal(props: {
             ))
           )}
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

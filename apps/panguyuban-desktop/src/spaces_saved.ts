@@ -8,6 +8,7 @@ export const SPACE_VIEW_SECTIONS = new Set<SpaceViewSection>([
   "overview",
   "tickets",
   "git",
+  "knowledge",
   "agents",
   "bots",
   "runtime",
@@ -23,7 +24,7 @@ export function isSpaceViewSection(value: unknown): value is SpaceViewSection {
 }
 
 /** A terminal leaf (omitted `kind` stays compatible with earlier saved spaces). */
-export type TerminalLeaf = { pane: string; kind?: "terminal"; cwd: string; run?: string };
+export type TerminalLeaf = { pane: string; kind?: "terminal"; cwd: string; run?: string; session?: string };
 /** An embedded Panguyuban section leaf inside a Space split. */
 export type ViewLeaf = { pane: string; kind: "view"; section: SpaceViewSection };
 /** A tab's panes: a leaf is one terminal or embedded view, a split divides its box (`ratio` to `a`, half by default). */
@@ -117,6 +118,8 @@ export type SavedSpaces = { spaces: Space[]; activeId: string };
 export type PaneReports = { cwd: Record<string, string>; group: Record<string, number> };
 
 const SAFE_ID = /^[0-9a-f-]+$/i;
+/** A tmux session name: it ends up in tmux args, so keep it to this alphabet. */
+export const SESSION_NAME = /^[A-Za-z0-9-]{1,64}$/;
 const RESUME = /^(claude --resume|agy --conversation) [0-9a-f-]+$/i;
 
 /** The command that reopens this agent's conversation, or null if its id is not safe to type into a shell. */
@@ -132,16 +135,17 @@ export function snapshot(spaces: Space[], activeId: string, panes: PaneReports, 
     if (isViewLeaf(node)) {
       return { pane: node.pane, kind: "view", section: node.section };
     }
+    const sess = node.session ? { session: node.session } : {};
     const group = panes.group[node.pane];
     // Not reported yet (it just opened): keep the resume it was restored with, nothing else it ran.
     if (group === undefined) {
-      return { pane: node.pane, cwd: node.cwd, run: node.run && RESUME.test(node.run) ? node.run : undefined };
+      return { pane: node.pane, cwd: node.cwd, run: node.run && RESUME.test(node.run) ? node.run : undefined, ...sess };
     }
     const agent = sessions.find((s) => s.pgid > 0 && s.pgid === group);
     const run = agent && resumeCommand(agent);
     return agent && run
-      ? { pane: node.pane, cwd: agent.cwd, run }
-      : { pane: node.pane, cwd: panes.cwd[node.pane] ?? node.cwd };
+      ? { pane: node.pane, cwd: agent.cwd, run, ...sess }
+      : { pane: node.pane, cwd: panes.cwd[node.pane] ?? node.cwd, ...sess };
   };
   return { spaces: spaces.map((s) => ({ ...s, tabs: s.tabs.map((t) => ({ ...t, root: keep(t.root) })) })), activeId };
 }
@@ -152,6 +156,8 @@ type Json = any;
 const validLeaf = (n: Json): boolean => {
   if (typeof n.pane !== "string") return false;
   if (n.kind === "view") return isSpaceViewSection(n.section);
+  // A bad session name is dropped, not fatal: the pane just starts a fresh shell.
+  if (n.session !== undefined && !(typeof n.session === "string" && SESSION_NAME.test(n.session))) delete n.session;
   return (n.kind === undefined || n.kind === "terminal") && typeof n.cwd === "string";
 };
 
@@ -185,4 +191,22 @@ export function parseSaved(raw: string | null): SavedSpaces | null {
 export function maxId(saved: SavedSpaces): number {
   const ids = JSON.stringify(saved.spaces).match(/"t\d+"/g) ?? [];
   return Math.max(0, ...ids.map((id) => Number(id.slice(2, -1))));
+}
+
+/** Every tmux session name referenced by a terminal leaf in these spaces. */
+export function sessionNames(spaces: Space[]): Set<string> {
+  const out = new Set<string>();
+  const walk = (n: PaneNode) => {
+    if (!("pane" in n)) return void (walk(n.a), walk(n.b));
+    if (!isViewLeaf(n) && n.session) out.add(n.session);
+  };
+  spaces.forEach((s) => s.tabs.forEach((t) => walk(t.root)));
+  return out;
+}
+
+/** Two-letter rail label: first letters of the first two words (split on / - _ space), else the first two letters. */
+export function spaceInitials(name: string): string {
+  const words = name.split(/[/\-_\s]+/).filter(Boolean);
+  const out = words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? name).slice(0, 2);
+  return (out || "~").toLowerCase();
 }

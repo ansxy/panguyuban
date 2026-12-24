@@ -6,6 +6,7 @@ export type SectionKey =
   | "overview"
   | "tickets"
   | "git"
+  | "knowledge"
   | "agents"
   | "bots"
   | "runtime"
@@ -17,7 +18,7 @@ export type SectionKey =
   | "terminal"
   | "settings";
 
-export type HubKey = "overview" | "work" | "agents" | "studio" | "toolbox";
+export type HubKey = "overview" | "work" | "knowledge" | "agents" | "studio" | "toolbox";
 
 export type HubTabDef = {
   section: SectionKey;
@@ -41,12 +42,17 @@ export type ResolvedHub = {
   tabs: HubTabDef[];
 };
 
+// Activity-bar order after Terminals (which is not a hub: it is always on screen).
 export const NAV_HUBS: HubDef[] = [
   {
-    key: "overview",
-    label: "Overview",
-    icon: "home",
-    tabs: [{ section: "overview", label: "Overview", icon: "home" }],
+    key: "agents",
+    label: "Agents",
+    icon: "agents",
+    tabs: [
+      { section: "agents", label: "Sessions", icon: "agents", feature: "agents", devOnly: true },
+      { section: "bots", label: "Bots", icon: "bots", devOnly: true },
+      { section: "memory", label: "Memory", icon: "memory", feature: "memory", devOnly: true },
+    ],
   },
   {
     key: "work",
@@ -58,14 +64,10 @@ export const NAV_HUBS: HubDef[] = [
     ],
   },
   {
-    key: "agents",
-    label: "Agents",
-    icon: "agents",
-    tabs: [
-      { section: "agents", label: "Sessions", icon: "agents", feature: "agents", devOnly: true },
-      { section: "bots", label: "Bots", icon: "bots", devOnly: true },
-      { section: "memory", label: "Memory", icon: "memory", feature: "memory", devOnly: true },
-    ],
+    key: "overview",
+    label: "Today",
+    icon: "home",
+    tabs: [{ section: "overview", label: "Today", icon: "home" }],
   },
   {
     key: "studio",
@@ -85,6 +87,12 @@ export const NAV_HUBS: HubDef[] = [
       { section: "requests", label: "Requests", icon: "requests", feature: "requests", devOnly: true },
       { section: "tools", label: "Utilities", icon: "tools", feature: "tools" },
     ],
+  },
+  {
+    key: "knowledge",
+    label: "Knowledge",
+    icon: "knowledge",
+    tabs: [{ section: "knowledge", label: "Knowledge", icon: "knowledge", feature: "knowledge" }],
   },
 ];
 
@@ -143,4 +151,9 @@ export function resolveHubTarget(
     return remembered;
   }
   return hub.tabs[0].section;
+}
+
+/** Where the app opens: the terminals in Developer mode (they need a shell), Today otherwise. */
+export function landingSection(mode: WorkspaceMode): SectionKey {
+  return mode === "developer" ? "terminal" : "overview";
 }

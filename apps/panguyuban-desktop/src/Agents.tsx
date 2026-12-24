@@ -6,6 +6,8 @@ import {
   agentUsage,
   killAgent,
   openAgentFolder,
+  Quota,
+  QuotaGroup,
   QuotaWindow,
   revealAgent,
   TokenWindow,
@@ -154,12 +156,16 @@ export function AgentsView(props: {
   const [tab, setTab] = useState<"sessions" | "teams" | "roster">(
     selectedId.startsWith("team:") ? "teams" : "sessions"
   );
+  // In a narrow panel the list and the detail take turns (see DrillBack).
+  const [open, setOpen] = useState(Boolean(selectedId));
   const now = useNow(5_000);
   const announcement = useWaitingAnnouncement(sessions);
 
   // Opening a session or team from elsewhere (the sidebar, a start) shows its tab.
   useEffect(() => {
-    if (selectedId) setTab(selectedId.startsWith("team:") ? "teams" : "sessions");
+    if (!selectedId) return;
+    setTab(selectedId.startsWith("team:") ? "teams" : "sessions");
+    setOpen(true);
   }, [selectedId]);
 
   useEffect(() => {
@@ -222,7 +228,14 @@ export function AgentsView(props: {
         </div>
 
         {tab === "roster" ? (
-          <RosterList roster={roster} selectedId={rosterId} onSelect={setRosterId} />
+          <RosterList
+            roster={roster}
+            selectedId={rosterId}
+            onSelect={(id) => {
+              setRosterId(id);
+              setOpen(true);
+            }}
+          />
         ) : tab === "sessions" ? (
           <>
             <FilterTabs
@@ -263,7 +276,10 @@ export function AgentsView(props: {
                             className="ticket-row"
                             data-selected={selected ? "true" : "false"}
                             aria-current={selected ? "true" : undefined}
-                            onClick={() => setSelectedId(s.session_id)}
+                            onClick={() => {
+                              setSelectedId(s.session_id);
+                              setOpen(true);
+                            }}
                           >
                             <span className="ticket-row-top">
                               <span className="agents-name">{s.name}</span>
@@ -326,7 +342,10 @@ export function AgentsView(props: {
                         className="ticket-row"
                         data-selected={selected ? "true" : "false"}
                         aria-current={selected ? "true" : undefined}
-                        onClick={() => setSelectedId("team:" + t.projectId)}
+                        onClick={() => {
+                          setSelectedId("team:" + t.projectId);
+                          setOpen(true);
+                        }}
                       >
                         <span className="ticket-row-top">
                           <span className="agents-name">{t.name}</span>
@@ -356,6 +375,7 @@ export function AgentsView(props: {
 
       <section
         className="pane pane--detail ticket-detail"
+        data-drill={open ? "open" : "closed"}
         aria-label={
           tab === "roster"
             ? "Selected specialist"
@@ -364,6 +384,7 @@ export function AgentsView(props: {
               : "Selected agent session"
         }
       >
+        <DrillBack open={open} label={tab === "roster" ? "Roster" : tab === "teams" ? "Teams" : "Sessions"} onBack={() => setOpen(false)} />
         {tab === "roster" ? (
           <RosterDetail
             roster={roster}
@@ -419,6 +440,36 @@ export function AgentsView(props: {
         )}
       </section>
     </>
+  );
+}
+
+/**
+ * The back row of a list + detail hub in a narrow panel, where the detail replaces the list.
+ * Hidden by CSS when both fit side by side. Put `data-drill="open|closed"` on the detail pane.
+ */
+export function DrillBack({ open, label, onBack }: { open: boolean; label: string; onBack: () => void }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const mounted = useRef(false);
+  // Opening moves focus here (the clicked row just disappeared); a no-op while the button is hidden.
+  useEffect(() => {
+    if (mounted.current && open) ref.current?.focus({ preventScroll: true });
+    mounted.current = true;
+  }, [open]);
+  return (
+    <button
+      ref={ref}
+      type="button"
+      className="drill-back"
+      onClick={() => {
+        const stage = ref.current?.closest(".main-stage");
+        onBack();
+        requestAnimationFrame(() =>
+          stage?.querySelector<HTMLElement>('.pane--list [aria-current="true"]')?.focus({ preventScroll: true })
+        );
+      }}
+    >
+      <span aria-hidden="true">‹</span> {label}
+    </button>
   );
 }
 
@@ -794,6 +845,14 @@ function UsageMeters({
 const FIVE_HOUR_MS = 5 * 3600e3;
 const WEEK_MS = 7 * 24 * 3600e3;
 
+/** The quota to headline: the harness-wide one, else its most-used model group (Antigravity reports per group). */
+function headlineQuota(quota: Quota | null): { five: QuotaWindow | null; week: QuotaWindow | null } {
+  if (!quota) return { five: null, week: null };
+  const most = (pick: (g: QuotaGroup) => QuotaWindow | null) =>
+    quota.groups.map(pick).reduce<QuotaWindow | null>((a, b) => (b && (!a || b.used_pct > a.used_pct) ? b : a), null);
+  return { five: quota.five_hour ?? most((g) => g.five_hour), week: quota.week ?? most((g) => g.week) };
+}
+
 function presetFor(harness: Harness, presets: Record<Harness, string>) {
   return PRESETS[harness].find((p) => p.name === presets[harness]) ?? PRESETS[harness][0];
 }
@@ -840,23 +899,24 @@ export function HarnessIcon({ harness, size = 14 }: { harness: Harness | "gemini
   );
 }
 
-/** Compact bottom status bar: inline agent limit meters on the left, gear icon for Settings on the right. */
+/** The workbench status bar: workspace items (`lead`) on the left, agent limit meters on the right. */
 export function AgentFooter(props: {
   agents: AgentsState;
   showLimits: boolean;
-  settingsActive: boolean;
+  lead?: React.ReactNode;
   onOpenAgents: () => void;
-  onOpenSettings: () => void;
 }) {
   const now = useNow(30_000);
   return (
-    <footer className="app-footer" aria-label="Agent limits and settings">
+    <footer className="app-footer" aria-label="Status bar">
+      <div className="statusbar-lead">{props.lead}</div>
       {props.showLimits && (
         <div className="footer-limits">
           {props.agents.usage.map((report) => {
             const preset = presetFor(report.harness, props.agents.presets);
-            const five = meterMetrics(report.five_hour, preset.fiveHour, FIVE_HOUR_MS, now, report.quota?.five_hour);
-            const week = meterMetrics(report.week, preset.week, WEEK_MS, now, report.quota?.week);
+            const q = headlineQuota(report.quota);
+            const five = meterMetrics(report.five_hour, preset.fiveHour, FIVE_HOUR_MS, now, q.five);
+            const week = meterMetrics(report.week, preset.week, WEEK_MS, now, q.week);
             const label = report.harness === "claude" ? "Claude" : "Antigravity";
             const source = report.quota ? "/usage" : preset.name;
             const fiveReset = five.resetIn !== null && five.resetIn > 0 ? ` ${duration(five.resetIn)}` : "";
@@ -885,11 +945,11 @@ export function AgentFooter(props: {
                   />
                 </span>
                 <span className="footer-stat">
-                  {five.pct}%{fiveReset && <span className="footer-reset">{fiveReset}</span>}
+                  <span className="footer-reset">5h </span>{five.pct}%{fiveReset && <span className="footer-reset">{fiveReset}</span>}
                 </span>
                 <span className="footer-sep" aria-hidden="true">·</span>
                 <span className="footer-stat">
-                  {week.pct}%{weekReset && <span className="footer-reset">{weekReset}</span>}
+                  <span className="footer-reset">wk </span>{week.pct}%{weekReset && <span className="footer-reset">{weekReset}</span>}
                 </span>
               </button>
             );
@@ -906,19 +966,6 @@ export function AgentFooter(props: {
           </button>
         </div>
       )}
-      <div className="footer-actions">
-        <button
-          type="button"
-          className="footer-icon-btn footer-settings-btn"
-          data-current={props.settingsActive || undefined}
-          aria-current={props.settingsActive ? "page" : undefined}
-          aria-label="Settings"
-          title="Settings"
-          onClick={props.onOpenSettings}
-        >
-          <Icon name="settings" size={15} />
-        </button>
-      </div>
     </footer>
   );
 }

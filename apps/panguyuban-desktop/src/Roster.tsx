@@ -210,12 +210,19 @@ export function RosterDetail(props: {
     setConfirmDelete(false);
     try {
       const slug = slugifyAgent(active.slug);
-      if (slug) await rosterRemove(slug).catch(() => {});
+      if (slug) await rosterRemove(slug);
       const remaining = agents.filter((a) => a.id !== active.id);
       setAgents(remaining);
       props.onSelect(remaining[0]?.id ?? "");
     } catch (err) {
-      setNote(String(err));
+      const msg = String(err);
+      setNote(msg);
+      // ponytail: an unmanaged same-slug file can never be removed by us, so drop the entry anyway.
+      if (/unmanaged/i.test(msg)) {
+        const remaining = agents.filter((a) => a.id !== active.id);
+        setAgents(remaining);
+        props.onSelect(remaining[0]?.id ?? "");
+      }
     } finally {
       setBusy(false);
     }

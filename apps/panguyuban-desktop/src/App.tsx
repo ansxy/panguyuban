@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from "react";
+import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
 import {
   approvePr,
   DashboardPayload,
@@ -21,8 +21,8 @@ import {
   type TicketStatus,
   WorkspaceConfig,
 } from "./api";
-import { DiffFiles, FilterTabs, Icon, type IconName, Logo } from "./ui";
-import { AgentFooter, AgentsView, shortPath, useAgents } from "./Agents";
+import { BackRow, DiffFiles, FilterTabs, Icon, type IconName, Logo, MoreActions } from "./ui";
+import { AgentFooter, AgentsView, shortPath, STATUS, useAgents } from "./Agents";
 import { BotsView, useBots } from "./Bots";
 import { RuntimeView, useRuntime } from "./Runtime";
 import { BuilderView, canTeamReview, startTeamReview, useBuilder } from "./Builder";
@@ -40,6 +40,7 @@ import {
 import { OnboardingView, type OnboardingResult } from "./Onboarding";
 import {
   hubForSection,
+  landingSection,
   NAV_HUBS,
   resolveHubTarget,
   visibleHubs,
@@ -48,13 +49,16 @@ import {
 } from "./nav_hubs";
 import {
   isFeatureAllowedInMode,
+  MODE_STORAGE_KEY,
   ONBOARDED_STORAGE_KEY,
+  parseWorkspaceMode,
   presetFeaturesForMode,
   shouldAutoOnboard,
   type WorkspaceMode,
 } from "./workspace_mode";
 import {
   SidebarSpaces,
+  spaceName,
   SpaceDragGhost,
   TerminalStages,
   useSpaceDrag,
@@ -64,8 +68,10 @@ import {
   type SpaceViewSection,
 } from "./Spaces";
 import { FolderPanel, PanelMode } from "./FolderPanel";
+import { findLeaf, isViewLeaf, paneIds } from "./spaces_saved";
 import { RequestsView, useRequests } from "./Requests";
 import { type HandoffPrefill, MemoryView } from "./Memory";
+import { KnowledgeView } from "./Knowledge";
 import { FolderPicker, OverviewView, useCalendar, useProjectFolders, useTicketFolders, withSiblingFolders } from "./Overview";
 import { foldersForTicket, formatTicketContext } from "./ticket_folders";
 import { THEMES, applyTheme, savedTheme } from "./theme";
@@ -158,14 +164,34 @@ function prKey(pr: PullRequest): string {
 }
 
 export function App(): React.JSX.Element {
-  const [section, setSection] = useState<SectionKey>("overview");
+  // Terminal first: the app opens on the terminals (Today when there is no shell).
+  const [section, setSection] = useState<SectionKey>(() => {
+    try {
+      return landingSection(parseWorkspaceMode(localStorage.getItem(MODE_STORAGE_KEY)));
+    } catch {
+      return landingSection("developer");
+    }
+  });
   const [lastTabByHub, setLastTabByHub] = useState<Partial<Record<HubKey, SectionKey>>>({});
+  // Last hub shown in the dock, so ⌘J can bring it back.
+  const [lastDocked, setLastDocked] = useState<SectionKey>("overview");
   const [ticketView, setTicketView] = useState<TicketView>("assigned");
   const [prView, setPrView] = useState<PrView>("all");
   const [dataState, setDataState] = useState<DataState>("loading");
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
-  const [selectedTicketKey, setSelectedTicketKey] = useState<string>("");
-  const [selectedPrKey, setSelectedPrKey] = useState<string>("");
+  const [selectedTicketKey, pickTicketKey] = useState<string>("");
+  const [selectedPrKey, pickPrKey] = useState<string>("");
+  // Narrow panel: list and detail are one column; opening an item drills in, the back row returns to the list.
+  const [ticketDrill, setTicketDrill] = useState(false);
+  const [prDrill, setPrDrill] = useState(false);
+  function setSelectedTicketKey(key: string): void {
+    pickTicketKey(key);
+    setTicketDrill(true);
+  }
+  function setSelectedPrKey(key: string): void {
+    pickPrKey(key);
+    setPrDrill(true);
+  }
   const [ticketFilter, setTicketFilter] = useState<string>("");
   const [prFilter, setPrFilter] = useState<string>("");
   const [actionStatus, setActionStatus] = useState<string>("");
@@ -185,6 +211,9 @@ export function App(): React.JSX.Element {
   const [planeToken, setPlaneToken] = useState<string>("");
   // PR key -> diff lines (or an error line), fetched when a PR is opened.
   const [diffs, setDiffs] = useState<Record<string, string[]>>({});
+  // Failures are kept out of `diffs` so they are never cached; bumping diffTry re-runs the load.
+  const [diffErrors, setDiffErrors] = useState<Record<string, string>>({});
+  const [diffTry, setDiffTry] = useState(0);
   // Capture pre-mount storage flags synchronously before useLayout's mount effect writes panguyuban.layout.
   const [preMountSignals] = useState(() => {
     try {
@@ -202,6 +231,7 @@ export function App(): React.JSX.Element {
     }
   });
   const [layout, setLayout] = useLayout();
+  const [wb, setWb] = useWorkbench();
   const { mode, onboarded, setMode, completeOnboarding, markAutoOnboarded } = useWorkspaceMode();
   const isDev = mode === "developer";
   const bots = useBots(isDev && onboarded);
@@ -210,8 +240,12 @@ export function App(): React.JSX.Element {
   const [overviewWidgets, setOverviewWidget, applyOverviewWidgets] = useOverviewWidgets(mode);
   const agents = useAgents(true, isDev && onboarded && features.agents);
   const spaces = useSpaces(agents.sessions, isDev && onboarded);
+  // Workbench: hubs dock beside the terminals; only a full-width hub (maximized, Settings, or no shell) hides them.
+  const docked = section !== "terminal";
+  const dockFull = docked && (!isDev || wb.dockMax || section === "settings");
+  const termVisible = isDev && !dockFull;
   const visibleSpaceSections =
-    isDev && section === "terminal" && spaces.currentTab ? viewSectionsIn(spaces.currentTab.root) : [];
+    termVisible && spaces.currentTab ? viewSectionsIn(spaces.currentTab.root) : [];
   const runtime = useRuntime(
     section === "runtime" || section === "overview" || visibleSpaceSections.includes("runtime"),
     isDev && onboarded && features.runtime
@@ -226,6 +260,7 @@ export function App(): React.JSX.Element {
   const sectionFeature: Partial<Record<SectionKey, FeatureKey>> = {
     tickets: "tickets",
     git: "prs",
+    knowledge: "knowledge",
     agents: "agents",
     runtime: "runtime",
     builder: "prototypes",
@@ -235,9 +270,14 @@ export function App(): React.JSX.Element {
     tools: "tools",
   };
   useEffect(() => {
+    // Closing the dock also ends its maximized state, so the next hub opens beside the terminals.
+    if (section === "terminal" && wb.dockMax) setWb({ dockMax: false });
     const hubKey = hubForSection(section);
     if (hubKey) {
       setLastTabByHub((prev) => (prev[hubKey] === section ? prev : { ...prev, [hubKey]: section }));
+      // The explorer follows the hub that just opened in the dock.
+      if (wb.activity !== hubKey) setWb({ activity: hubKey });
+      setLastDocked(section);
     }
   }, [section]);
 
@@ -365,15 +405,13 @@ export function App(): React.JSX.Element {
 
   const activeTicket =
     filteredTickets.find((t) => t.key === selectedTicketKey) ??
-    filteredTickets[0] ??
-    tickets[0];
+    filteredTickets[0];
   const activeTicketFolders = activeTicket ? foldersForTicket(ticketFolders.map, activeTicket.key) : [];
   const activeTicketBaseFolder = activeTicketFolders[0] ?? "";
 
   const activePr =
     filteredPrs.find((p) => prKey(p) === selectedPrKey) ??
-    filteredPrs[0] ??
-    prs[0];
+    filteredPrs[0];
 
   const activePrKey = activePr ? prKey(activePr) : "";
   const activeDiff = activePr?.diff_preview.length
@@ -383,12 +421,11 @@ export function App(): React.JSX.Element {
   const prVisible = section === "git" || visibleSpaceSections.includes("git");
   useEffect(() => {
     if (!prVisible || !activePr || activeDiff) return;
+    setDiffErrors((e) => (activePrKey in e ? { ...e, [activePrKey]: "" } : e));
     getPrDiff(activePr.repo, activePr.number)
       .then((lines) => setDiffs((d) => ({ ...d, [activePrKey]: lines })))
-      .catch((err) =>
-        setDiffs((d) => ({ ...d, [activePrKey]: [`Could not load diff: ${String(err)}`] }))
-      );
-  }, [prVisible, activePrKey]);
+      .catch((err) => setDiffErrors((e) => ({ ...e, [activePrKey]: String(err) })));
+  }, [prVisible, activePrKey, diffTry]);
 
   const linkedPrForTicket = activeTicket
     ? prs.find((p) => p.linked_ticket_key === activeTicket.key)
@@ -428,7 +465,11 @@ export function App(): React.JSX.Element {
         })
       : "";
 
+  // Which side Cmd+W / Cmd+D mean while a hub is docked beside the terminals (see the key handler).
+  const activeSide = useRef<"dock" | "term">("term");
+
   function handleMenuSelect(nextSection: SectionKey, view?: PrView): void {
+    activeSide.current = nextSection === "terminal" ? "term" : "dock";
     setSection(nextSection);
     if (view) setPrView(view);
     if (dashboard) setDataState("full");
@@ -436,35 +477,99 @@ export function App(): React.JSX.Element {
     setConfirmMergeKey("");
   }
 
+  /** Brings the terminals back on screen without closing the docked hub (unless it covers them). */
+  function showTerminals(): void {
+    if (!isDev) return;
+    activeSide.current = "term";
+    if (wb.dockMax) setWb({ dockMax: false });
+    if (section === "settings") setSection("terminal");
+  }
+
+  /** Shows the pane of a waiting agent (`id`, or the first one); the status bar and ⇧⌘U use it. */
+  function jumpToWaiting(id?: string): void {
+    for (const space of spaces.list) {
+      const hit = spaces.agentsOf(space).find(
+        (a) => a.session.status === "waiting" && (!id || a.session.session_id === id)
+      );
+      if (hit) {
+        spaces.showPane(space.id, hit.tabId, hit.pane);
+        showTerminals();
+        return;
+      }
+    }
+    // Not running in one of our panes: open it in Agents instead.
+    const target = id ?? agents.sessions.find((s) => s.status === "waiting")?.session_id;
+    if (target) {
+      agents.setSelectedId(target);
+      handleMenuSelect("agents");
+    }
+  }
+
   function openSpace(id: string): void {
     spaces.select(id);
-    setSection("terminal");
+    showTerminals();
   }
 
   const spaceDrag = useSpaceDrag(spaces, openSpace);
 
   function openTerminalTab(): void {
     spaces.openTab();
-    setSection("terminal");
+    showTerminals();
   }
 
-  // ⌘T new tab, ⌘D split right, ⇧⌘D split down, ⌘W close the focused terminal or active request tab.
+  // Mac: ⌘T new tab, ⌘D split right, ⇧⌘D split down, ⌘W close the focused terminal or active request tab.
+  // Workbench: ⌘J hide/show the docked hub, ⌘B hide/show the explorer, ⌘\ maximize/restore the hub,
+  // ⇧⌘U jump to the agent waiting on you.
+  // Other OS: Ctrl+Shift+ the same keys (E splits down), since plain Ctrl+D/W/B belong to the shell.
   // Captured before xterm sees them. Close Window is ⇧⌘W in the app menu, so ⌘W never closes the app.
   useEffect(() => {
+    const mark = (e: Event) => {
+      const el = e.target as HTMLElement | null;
+      if (el?.closest?.(".dock")) activeSide.current = "dock";
+      else if (el?.closest?.(".center")) activeSide.current = "term";
+    };
+    window.addEventListener("pointerdown", mark, true);
+    window.addEventListener("focusin", mark, true);
+    return () => {
+      window.removeEventListener("pointerdown", mark, true);
+      window.removeEventListener("focusin", mark, true);
+    };
+  }, []);
+  useEffect(() => {
+    const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
     function onKey(e: KeyboardEvent): void {
-      if (!e.metaKey || e.altKey || e.ctrlKey) return;
+      if (e.altKey || (isMac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || !e.shiftKey || e.metaKey)) return;
       const key = e.key.toLowerCase();
+      // Holding a shortcut must not open/close terminals or flicker panels over and over.
+      if (e.repeat) {
+        if ("tdewjbu".includes(key) || e.code === "Backslash") e.preventDefault();
+        return;
+      }
+      // With a hub docked, close/split mean the side last clicked or focused; a keydown's target is often <body>.
+      const inDock = docked && activeSide.current === "dock";
       if (key === "t" && isDev) {
         e.preventDefault();
         openTerminalTab();
-      } else if (key === "d" && isDev && section === "terminal") {
+      } else if ((key === "d" || (key === "e" && !isMac)) && termVisible && !inDock) {
         e.preventDefault();
-        spaces.splitFocused(e.shiftKey ? "col" : "row");
-      } else if (key === "w" && !e.shiftKey) {
-        // Outside terminals and requests, ⌘W does nothing rather than close the window.
+        spaces.splitFocused(key === "e" || (isMac && e.shiftKey) ? "col" : "row");
+      } else if (key === "w" && (!isMac || !e.shiftKey)) {
+        // ponytail: swallowed on purpose even when nothing closes, so ⌘W never takes the window down.
         e.preventDefault();
-        if (isDev && section === "terminal") spaces.closeFocused();
-        else if (section === "requests" && requests.currentTab) requests.closeTab(requests.currentTab.id);
+        if (section === "requests" && requests.currentTab && (inDock || !termVisible)) requests.closeTab(requests.currentTab.id);
+        else if (termVisible && !inDock) spaces.closeFocused();
+      } else if (key === "j" && isDev) {
+        e.preventDefault();
+        setSection(docked ? "terminal" : lastDocked);
+      } else if (key === "b") {
+        e.preventDefault();
+        setLayout({ sidebarCollapsed: !layout.sidebarCollapsed });
+      } else if (e.code === "Backslash" && isDev && docked && section !== "settings") {
+        e.preventDefault();
+        setWb({ dockMax: !wb.dockMax });
+      } else if (key === "u" && e.shiftKey && isDev) {
+        e.preventDefault();
+        jumpToWaiting();
       }
     }
     window.addEventListener("keydown", onKey, true);
@@ -539,7 +644,7 @@ export function App(): React.JSX.Element {
           ? `Review pull request ${where}. Read it with \`gh pr view ${n} --repo ${pr.repo}\` and \`gh pr diff ${n} --repo ${pr.repo}\`. List bugs, risky changes and missing tests, most severe first, each with file and line. Do not change any files and do not post anything to GitHub unless I ask.`
           : `Pull request ${where} cannot be merged because of conflicts. If this working tree has uncommitted changes, stop and tell me first. Otherwise fetch origin, check out ${pr.source_branch}, merge origin/${pr.target_branch} into it and resolve the conflicts, keeping the intent of both sides. Run the project's checks, then show me the resolution and wait for my go-ahead before committing or pushing.`;
       spaces.runIn(folder, `claude '${prompt.replace(/'/g, "'\\''")}'`);
-      setSection("terminal");
+      showTerminals();
     } catch (err) {
       setActionStatus(String(err));
     }
@@ -573,7 +678,7 @@ export function App(): React.JSX.Element {
     if (!base) return;
     void navigator.clipboard?.writeText(formatTicketContext(ticket, folders)).catch(() => {});
     spaces.openAt(base);
-    setSection("terminal");
+    showTerminals();
   }
 
   function handleMoveTicket(ticketKey: string, status: TicketStatus): Promise<void> {
@@ -619,12 +724,15 @@ export function App(): React.JSX.Element {
     }
   }
 
-  // Like top-bar, list the workspace's projects once settings open.
+  // Like top-bar, list the workspace's projects once settings or knowledge base open.
   useEffect(() => {
-    if (section === "settings" && planeProjects.length === 0) {
+    if (
+      (section === "settings" || (section === "knowledge" && planeWorkspaceSlug.trim())) &&
+      planeProjects.length === 0
+    ) {
       void handleLoadPlaneProjects();
     }
-  }, [section]);
+  }, [section, planeWorkspaceSlug]);
 
   async function handleImportCalendar(file: File | undefined): Promise<void> {
     if (!file) return;
@@ -720,12 +828,43 @@ export function App(): React.JSX.Element {
     applyFeatures(presetFeaturesForMode(result.mode));
     applyOverviewWidgets(result.widgets);
     setRerunOnboarding(false);
-    setSection("overview");
+    setSection(landingSection(result.mode));
   }
 
   const hubs = visibleHubs(mode, features);
   const activeHubKey = hubForSection(section);
   const activeHub = hubs.find((h) => h.key === activeHubKey) ?? null;
+  // The explorer's activity falls back when its hub is hidden (mode or feature toggles).
+  const activity: Activity =
+    wb.activity === "terminal"
+      ? isDev
+        ? "terminal"
+        : (hubs[0]?.key ?? "overview")
+      : hubs.some((h) => h.key === wb.activity)
+        ? wb.activity
+        : isDev
+          ? "terminal"
+          : (hubs[0]?.key ?? "overview");
+  const activityHub = hubs.find((h) => h.key === activity) ?? null;
+  const activityLabel = activity === "terminal" ? "Terminals" : (activityHub?.label ?? "");
+  const dockLabel = section === "settings" ? "Settings" : (activeHub?.label ?? "");
+
+  /** Activity bar click: show that explorer and open its hub in the dock; clicking the open one again hides the explorer. */
+  function pickActivity(key: Activity): void {
+    const alreadyShown = key === activity && !layout.sidebarCollapsed && (key === "terminal" || activeHubKey === key);
+    if (alreadyShown) {
+      setLayout({ sidebarCollapsed: true });
+      return;
+    }
+    setWb({ activity: key });
+    if (layout.sidebarCollapsed) setLayout({ sidebarCollapsed: false });
+    if (key === "terminal") {
+      showTerminals();
+      return;
+    }
+    const hub = hubs.find((h) => h.key === key);
+    if (hub) handleMenuSelect(resolveHubTarget(hub, lastTabByHub));
+  }
 
   function tabCount(key: SectionKey): number | undefined {
     switch (key) {
@@ -796,8 +935,8 @@ export function App(): React.JSX.Element {
     if (needed && (!features[needed] || !isFeatureAllowedInMode(needed, mode))) {
       return (
         <main className="main-stage main-stage--single">
-          <section className="pane" aria-live="polite">
-            <div className="state-box">
+          <section className="pane">
+            <div className="state-box" aria-live="polite">
               <h2>{SECTION_META[viewSection].label} is turned off</h2>
               <p className="lead">Enable it in Settings to use it here.</p>
               <button type="button" className="btn btn--primary" onClick={() => handleMenuSelect("settings")}>
@@ -812,8 +951,8 @@ export function App(): React.JSX.Element {
       <>
           {dataState === "loading" && (
             <main className="main-stage main-stage--single">
-              <section className="pane" aria-live="polite">
-                <div className="state-box">
+              <section className="pane">
+                <div className="state-box" aria-live="polite">
                   <h1>{isDev ? "Syncing tickets and pull requests…" : "Loading your workspace…"}</h1>
                   <div className="skeleton-line"></div>
                   <div className="skeleton-line"></div>
@@ -825,9 +964,9 @@ export function App(): React.JSX.Element {
 
           {(dataState === "empty" ||
               (dataState === "full" &&
-                ((viewSection === "tickets" && !activeTicket) || (viewSection === "git" && !activePr)))) && (
-            <main className="main-stage main-stage--single">
-              <section className="pane" aria-live="polite">
+                ((viewSection === "tickets" && tickets.length === 0) || (viewSection === "git" && prs.length === 0)))) && (
+            <main className="main-stage main-stage--single work-stage">
+              <section className="pane">
                 {(viewSection === "tickets" || viewSection === "git") && (
                   <div className="pane-header">
                     <h1>{viewSection === "git" ? "Pull requests" : "Tickets"}</h1>
@@ -846,7 +985,7 @@ export function App(): React.JSX.Element {
                     </div>
                   </div>
                 )}
-                <div className="state-box">
+                <div className="state-box" aria-live="polite">
                   <h2>{viewSection === "git" ? "No pull requests here" : "No tickets here"}</h2>
                   <p className="lead">
                     Nothing is waiting on you, or it has not synced yet.
@@ -866,8 +1005,8 @@ export function App(): React.JSX.Element {
           {dataState === "error" &&
             (viewSection === "tickets" || viewSection === "git" || (isDev && viewSection === "overview")) && (
             <main className="main-stage main-stage--single">
-              <section className="pane" aria-live="polite">
-                <div className="state-box">
+              <section className="pane">
+                <div className="state-box" aria-live="polite">
                   <h1>{isDev ? "Could not sync tickets and pull requests" : "Could not load workspace data"}</h1>
                   <p className="lead">
                     {syncError || "The sync failed."}{" "}
@@ -896,8 +1035,8 @@ export function App(): React.JSX.Element {
             </main>
           )}
 
-          {dataState === "full" && viewSection === "tickets" && activeTicket && (
-            <main className="main-stage" data-focus={layout.detailFocused || undefined}>
+          {dataState === "full" && viewSection === "tickets" && tickets.length > 0 && (
+            <main className="main-stage work-stage" data-focus={layout.detailFocused || undefined} data-drill={ticketDrill || undefined}>
               <section id="ticket-list" className="pane pane--list" aria-label="Ticket queue">
                 <Splitter
                   label="Resize list"
@@ -952,6 +1091,13 @@ export function App(): React.JSX.Element {
                     placeholder="Filter by key or title"
                     value={ticketFilter}
                     onChange={(e) => setTicketFilter(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && ticketFilter) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setTicketFilter("");
+                      }
+                    }}
                   />
                 </div>
 
@@ -963,7 +1109,7 @@ export function App(): React.JSX.Element {
                     </div>
                     <ul className="ticket-rows">
                       {group.items.map((ticket) => {
-                        const selected = ticket.key === activeTicket.key;
+                        const selected = ticket.key === activeTicket?.key;
                         const priority = ticket.priority?.toLowerCase();
                         return (
                           <li key={ticket.key}>
@@ -991,14 +1137,29 @@ export function App(): React.JSX.Element {
                   </section>
                 ))}
                 {filteredTickets.length === 0 && (
-                  <p className="ticket-empty">No tickets match this filter</p>
+                  <p className="ticket-empty">
+                    No tickets match this filter{" "}
+                    <button type="button" className="btn" onClick={() => setTicketFilter("")}>
+                      Clear filter
+                    </button>
+                  </p>
                 )}
               </section>
 
+              {!activeTicket ? (
+                <section className="pane pane--detail ticket-detail" aria-label="Selected ticket">
+                  <BackRow label="Tickets" onBack={() => setTicketDrill(false)} />
+                  <div className="state-box">
+                    <h2>No ticket selected</h2>
+                    <p className="lead">Nothing matches the current filter.</p>
+                  </div>
+                </section>
+              ) : (
               <section
                 className="pane pane--detail ticket-detail"
                 aria-label="Selected ticket"
               >
+                <BackRow label="Tickets" onBack={() => setTicketDrill(false)} />
                 <div className="ticket-head">
                   <span className="measured-ink">{activeTicket.key}</span>
                   <div className="pane-tools">
@@ -1008,7 +1169,7 @@ export function App(): React.JSX.Element {
                       onMove={(status) => handleMoveTicket(activeTicket.key, status)}
                     />
                     {activeTicket.url && (
-                      <a href={activeTicket.url} target="_blank" rel="noreferrer" className="btn">
+                      <a href={activeTicket.url} target="_blank" rel="noreferrer" className="btn btn--sm">
                         Open in browser
                       </a>
                     )}
@@ -1017,10 +1178,21 @@ export function App(): React.JSX.Element {
                 </div>
                 <h2 className="ticket-title">{activeTicket.title}</h2>
 
+                {stepIndex >= 0 && (
+                  <p className="ticket-track-label" aria-hidden="true">
+                    Step {stepIndex + 1} of {TICKET_STEPS.length} · <strong>{TICKET_STEPS[stepIndex].label}</strong>
+                    {isDev && linkedPrForTicket && (
+                      <span className="ticket-track-pr" data-failing={ciFailing || undefined}>
+                        #{linkedPrForTicket.number} {formatCiState(linkedPrForTicket)}
+                      </span>
+                    )}
+                  </p>
+                )}
                 <ol className="ticket-track" aria-label="Ticket progress">
                   {TICKET_STEPS.map((step, idx) => (
                     <li
                       key={step.state}
+                      title={step.label}
                       data-step={idx < stepIndex ? "past" : idx === stepIndex ? "current" : "later"}
                       aria-current={idx === stepIndex ? "step" : undefined}
                     >
@@ -1039,39 +1211,6 @@ export function App(): React.JSX.Element {
                 {activeTicket.state === "Cancelled" && (
                   <p className="ticket-cancelled">Cancelled</p>
                 )}
-
-                <div className="ticket-body">
-                  <TicketDescription
-                    text={activeTicket.description}
-                    ticketUrl={activeTicket.url}
-                  />
-                  <dl className="ticket-facts">
-                    <div>
-                      <dt>Assignee</dt>
-                      <dd>{activeTicket.assignee ?? "Unassigned"}</dd>
-                    </div>
-                    <div>
-                      <dt>Priority</dt>
-                      <dd>{activeTicket.priority ? humanize(activeTicket.priority) : "None"}</dd>
-                    </div>
-                    {updatedAt && (
-                      <div>
-                        <dt>Updated</dt>
-                        <dd>{updatedAt}</dd>
-                      </div>
-                    )}
-                    {isDev && (
-                    <div>
-                      <dt>Pull request</dt>
-                      <dd>
-                        {linkedPrForTicket
-                          ? `#${linkedPrForTicket.number} ${formatCiState(linkedPrForTicket)}`
-                          : "None yet"}
-                      </dd>
-                    </div>
-                    )}
-                  </dl>
-                </div>
 
                 {isDev && (
                 <div className="ticket-folders" aria-label="Project folders">
@@ -1149,6 +1288,7 @@ export function App(): React.JSX.Element {
                     >
                       Copy context
                     </button>
+                    <MoreActions>
                     <button
                       type="button"
                       className="btn"
@@ -1177,6 +1317,7 @@ export function App(): React.JSX.Element {
                         Open pull requests
                       </button>
                     )}
+                    </MoreActions>
                   </div>
                   <span className="measured" role="status">{actionStatus}</span>
                 </div>
@@ -1185,12 +1326,46 @@ export function App(): React.JSX.Element {
                   <span className="measured" role="status">{actionStatus}</span>
                 </div>
                 ) : null}
+                <div className="ticket-body">
+                  <TicketDescription
+                    text={activeTicket.description}
+                    ticketUrl={activeTicket.url}
+                  />
+                  <dl className="ticket-facts">
+                    <div>
+                      <dt>Assignee</dt>
+                      <dd>{activeTicket.assignee ?? "Unassigned"}</dd>
+                    </div>
+                    <div>
+                      <dt>Priority</dt>
+                      <dd>{activeTicket.priority ? humanize(activeTicket.priority) : "None"}</dd>
+                    </div>
+                    {updatedAt && (
+                      <div>
+                        <dt>Updated</dt>
+                        <dd>{updatedAt}</dd>
+                      </div>
+                    )}
+                    {isDev && (
+                    <div>
+                      <dt>Pull request</dt>
+                      <dd>
+                        {linkedPrForTicket
+                          ? `#${linkedPrForTicket.number} ${formatCiState(linkedPrForTicket)}`
+                          : "None yet"}
+                      </dd>
+                    </div>
+                    )}
+                  </dl>
+                </div>
+
               </section>
+              )}
             </main>
           )}
 
-          {dataState === "full" && viewSection === "git" && activePr && (
-            <main className="main-stage" data-focus={layout.detailFocused || undefined}>
+          {dataState === "full" && viewSection === "git" && prs.length > 0 && (
+            <main className="main-stage work-stage" data-focus={layout.detailFocused || undefined} data-drill={prDrill || undefined}>
               <section id="pr-list" className="pane pane--list" aria-label="GitHub pull request queue">
                 <Splitter
                   label="Resize list"
@@ -1242,6 +1417,13 @@ export function App(): React.JSX.Element {
                     placeholder="Filter by PR number or branch"
                     value={prFilter}
                     onChange={(e) => setPrFilter(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && prFilter) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setPrFilter("");
+                      }
+                    }}
                   />
                 </div>
 
@@ -1253,7 +1435,7 @@ export function App(): React.JSX.Element {
                     </div>
                     <ul className="ticket-rows">
                       {group.items.map((pr) => {
-                        const selected = prKey(pr) === prKey(activePr);
+                        const selected = prKey(pr) === activePrKey;
                         const checksFailing = pr.ci_state !== "Pending" && "Failing" in pr.ci_state;
                         return (
                           <li key={prKey(pr)}>
@@ -1285,19 +1467,34 @@ export function App(): React.JSX.Element {
                   </section>
                 ))}
                 {filteredPrs.length === 0 && (
-                  <p className="ticket-empty">No pull requests match this filter</p>
+                  <p className="ticket-empty">
+                    No pull requests match this filter{" "}
+                    <button type="button" className="btn" onClick={() => setPrFilter("")}>
+                      Clear filter
+                    </button>
+                  </p>
                 )}
               </section>
 
+              {!activePr ? (
+                <section className="pane pane--detail ticket-detail" aria-label="Selected pull request inspector">
+                  <BackRow label="Pull requests" onBack={() => setPrDrill(false)} />
+                  <div className="state-box">
+                    <h2>No pull request selected</h2>
+                    <p className="lead">Nothing matches the current filter.</p>
+                  </div>
+                </section>
+              ) : (
               <section
                 className="pane pane--detail ticket-detail"
                 aria-label="Selected pull request inspector"
               >
+                <BackRow label="Pull requests" onBack={() => setPrDrill(false)} />
                 <div className="ticket-head">
                   <span className="measured-ink">{prKey(activePr)}</span>
                   <div className="pane-tools">
                     {activePr.url && (
-                      <a href={activePr.url} target="_blank" rel="noreferrer" className="btn">
+                      <a href={activePr.url} target="_blank" rel="noreferrer" className="btn btn--sm">
                         Open on GitHub
                       </a>
                     )}
@@ -1364,6 +1561,7 @@ export function App(): React.JSX.Element {
                     <button type="button" className="btn" disabled={busy} onClick={() => runAgentOnPr(activePr, "review")}>
                       Review with agent
                     </button>
+                    <MoreActions>
                     {!activePr.mergeable && (
                       <button
                         type="button"
@@ -1386,6 +1584,7 @@ export function App(): React.JSX.Element {
                     >
                       Checkout branch
                     </button>
+                    </MoreActions>
                   </div>
                 </div>
                 <span className="measured" role="status">
@@ -1421,8 +1620,22 @@ export function App(): React.JSX.Element {
                 </dl>
 
                 <section className="pr-files" aria-label="Files changed">
-                  <h3>Files changed</h3>
-                  {!activeDiff ? (
+                  <h3>
+                    Files changed
+                    {activeDiff && activeDiff.length > 0 && (
+                      <span className="measured">
+                        {Math.max(1, activeDiff.filter((l) => l.startsWith("diff --git ")).length)}
+                      </span>
+                    )}
+                  </h3>
+                  {!activeDiff && diffErrors[activePrKey] ? (
+                    <div className="diff-panel" role="alert">
+                      <div className="diff-line">Could not load diff: {diffErrors[activePrKey]}</div>
+                      <button type="button" className="btn" onClick={() => setDiffTry((n) => n + 1)}>
+                        Retry
+                      </button>
+                    </div>
+                  ) : !activeDiff ? (
                     <div className="diff-panel">
                       <div className="diff-line">Loading diff…</div>
                     </div>
@@ -1435,6 +1648,7 @@ export function App(): React.JSX.Element {
                   )}
                 </section>
               </section>
+              )}
             </main>
           )}
 
@@ -1552,7 +1766,7 @@ export function App(): React.JSX.Element {
           {dataState !== "loading" && viewSection === "design" && (
             <main className="main-stage main-stage--single">
               <Suspense fallback={null}>
-                <DesignView builder={builder} />
+                <DesignView builder={builder} onOpenPrototypes={() => handleMenuSelect("builder")} />
               </Suspense>
             </main>
           )}
@@ -1577,7 +1791,7 @@ export function App(): React.JSX.Element {
                 onSetBaseFolder={ticketFolders.promote}
                 onOpenInTerminal={(folder) => {
                   spaces.openAt(folder);
-                  setSection("terminal");
+                  showTerminals();
                 }}
                 onOpenTicket={(key) => {
                   setTicketView("assigned");
@@ -1641,7 +1855,31 @@ export function App(): React.JSX.Element {
           {dataState === "full" && viewSection === "requests" && <RequestsView requests={requests} />}
 
           {dataState === "full" && viewSection === "memory" && (
-            <MemoryView prefill={handoffPrefill} runIn={spaces.runIn} showTerminal={() => setSection("terminal")} />
+            <MemoryView prefill={handoffPrefill} runIn={spaces.runIn} showTerminal={() => showTerminals()} />
+          )}
+
+          {dataState !== "loading" && viewSection === "knowledge" && (
+            <KnowledgeView
+              discoveredFolders={[
+                ...projectFolders,
+                ...Object.values(ticketFolders.map).flat(),
+                ...spaces.list.map(spaces.cwdOf),
+              ]}
+              planeProjects={planeProjects}
+              onOpenInSpaces={
+                isDev
+                  ? (folder) => {
+                      const existing = spaces.list.find((s) => spaces.cwdOf(s) === folder);
+                      if (existing) {
+                        openSpace(existing.id);
+                      } else {
+                        spaces.openAt(folder);
+                        showTerminals();
+                      }
+                    }
+                  : undefined
+              }
+            />
           )}
 
           {dataState !== "loading" && viewSection === "tools" && (
@@ -1655,6 +1893,228 @@ export function App(): React.JSX.Element {
       </>
     );
   }
+
+  /** The explorer column for a hub: its views, then the items worth jumping to. */
+  function renderExplorer(): React.ReactNode {
+    if (!activityHub) return null;
+    const views = (
+      <nav className="sidebar-group" aria-label={`${activityHub.label} views`}>
+        {activityHub.tabs.map((tab) => {
+          const dragSection = isDev ? tab.section : null;
+          return (
+            <NavItem
+              key={tab.section}
+              icon={tab.icon}
+              label={tab.label}
+              count={tabCount(tab.section)}
+              waitingCount={tab.section === "agents" ? agents.waiting : undefined}
+              attention={tab.section === "agents" && agents.waiting > 0}
+              current={section === tab.section}
+              collapsed={false}
+              onSelect={() => handleMenuSelect(tab.section)}
+              onDragPointerDown={
+                dragSection && dragSection !== "terminal" && dragSection !== "settings"
+                  ? (e) => spaceDrag.beginDrag({ kind: "section", section: dragSection, ...SECTION_META[dragSection] }, e)
+                  : undefined
+              }
+            />
+          );
+        })}
+      </nav>
+    );
+    type Item = { key: string; glyph?: string; state?: string; label: string; meta?: string; current: boolean; open: () => void };
+    const lists: { title: string; empty: string; items: Item[] }[] = [];
+    if (activity === "agents" && features.agents) {
+      lists.push({
+        title: "Sessions",
+        empty: "No agent sessions running",
+        items: [...agents.sessions]
+          .sort((a, b) => STATUS[a.status].rank - STATUS[b.status].rank)
+          .map((a) => ({
+            key: a.session_id,
+            glyph: STATUS[a.status].glyph,
+            state: a.status,
+            label: a.name,
+            meta: spaceName(shortPath(a.cwd)),
+            current: section === "agents" && agents.selectedId === a.session_id,
+            open: () => {
+              agents.setSelectedId(a.session_id);
+              handleMenuSelect("agents");
+            },
+          })),
+      });
+    }
+    if (activity === "work") {
+      if (features.tickets) {
+        lists.push({
+          title: "Assigned to you",
+          empty: "No tickets assigned to you",
+          items: assignedTickets.slice(0, 40).map((t) => ({
+            key: t.key,
+            label: t.title,
+            meta: t.key,
+            current: section === "tickets" && selectedTicketKey === t.key,
+            open: () => {
+              setTicketView("assigned");
+              setSelectedTicketKey(t.key);
+              handleMenuSelect("tickets");
+            },
+          })),
+        });
+      }
+      if (isDev && features.prs) {
+        lists.push({
+          title: "Pull requests",
+          empty: "No open pull requests",
+          items: prs.slice(0, 40).map((pr) => ({
+            key: prKey(pr),
+            label: pr.title,
+            meta: `#${pr.number}`,
+            current: section === "git" && selectedPrKey === prKey(pr),
+            open: () => {
+              setSelectedPrKey(prKey(pr));
+              handleMenuSelect("git");
+            },
+          })),
+        });
+      }
+    }
+    if (activity === "overview") {
+      const waitingAgents = isDev ? agents.sessions.filter((a) => a.status === "waiting") : [];
+      lists.push({
+        title: "Needs you",
+        empty: "Nothing is waiting on you",
+        items: [
+          ...waitingAgents.map((a) => ({
+            key: a.session_id,
+            glyph: STATUS.waiting.glyph,
+            state: "waiting",
+            label: a.name,
+            meta: spaceName(shortPath(a.cwd)),
+            current: false,
+            open: () => jumpToWaiting(a.session_id),
+          })),
+          ...(isDev && features.prs ? reviewPrs : []).map((pr) => ({
+            key: prKey(pr),
+            label: pr.title,
+            meta: `review #${pr.number}`,
+            current: false,
+            open: () => {
+              setSelectedPrKey(prKey(pr));
+              handleMenuSelect("git", "review");
+            },
+          })),
+          ...(features.tickets ? assignedTickets.filter((t) => t.state === "InProgress" || t.state === "InReview") : []).map((t) => ({
+            key: t.key,
+            label: t.title,
+            meta: t.key,
+            current: false,
+            open: () => {
+              setTicketView("assigned");
+              setSelectedTicketKey(t.key);
+              handleMenuSelect("tickets");
+            },
+          })),
+        ],
+      });
+    }
+    if (activity === "studio" && features.prototypes) {
+      lists.push({
+        title: "Prototypes",
+        empty: "No prototypes yet",
+        items: builder.projects.map((p) => ({
+          key: p.id,
+          label: p.name,
+          meta: p.stage,
+          current: section === "builder" && builder.project?.id === p.id,
+          open: () => {
+            builder.select(p.id);
+            handleMenuSelect("builder");
+          },
+        })),
+      });
+    }
+    return (
+      <div className="explorer-body">
+        {views}
+        {lists.map((list) => (
+          <section key={list.title} className="explorer-list" aria-label={list.title}>
+            <h3 className="sidebar-title explorer-list-title">
+              {list.title}
+              {list.items.length > 0 && <span className="measured">{list.items.length}</span>}
+            </h3>
+            {list.items.length === 0 ? (
+              <p className="explorer-empty">{list.empty}</p>
+            ) : (
+              list.items.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  className="tree-row explorer-item"
+                  data-status={item.state}
+                  data-current={item.current || undefined}
+                  title={item.meta ? `${item.label} (${item.meta})` : item.label}
+                  onClick={item.open}
+                >
+                  {item.glyph && <span className="status-glyph">{item.glyph}</span>}
+                  <span className="tree-label">{item.label}</span>
+                  {item.meta && <span className="tree-meta">{item.meta}</span>}
+                </button>
+              ))
+            )}
+          </section>
+        ))}
+      </div>
+    );
+  }
+
+  const statusLead = (
+    <>
+      {isDev && spaces.active && (
+        <button
+          type="button"
+          className="status-item"
+          title="Show Spaces"
+          onClick={() => {
+            setWb({ activity: "terminal" });
+            setLayout({ sidebarCollapsed: false });
+            showTerminals();
+          }}
+        >
+          <Icon name="terminal" size={12} />
+          {spaceName(spaces.cwdOf(spaces.active))}
+        </button>
+      )}
+      {isDev && space?.branch && (
+        <span className="status-item" title={space.github_repo ? `${space.github_repo} (${space.branch})` : space.branch}>
+          <Icon name="pr" size={12} />
+          {space.branch}
+          {space.ahead > 0 && <span> ↑{space.ahead}</span>}
+          {space.behind > 0 && <span> ↓{space.behind}</span>}
+        </span>
+      )}
+      {agents.waiting > 0 && (
+        <button
+          type="button"
+          className="status-item status-item--waiting"
+          title="Jump to the agent waiting on you (⇧⌘U)"
+          onClick={() => jumpToWaiting()}
+        >
+          {STATUS.waiting.glyph} {agents.waiting} waiting
+        </button>
+      )}
+      {agents.busy > 0 && (
+        <span className="status-item status-item--busy">
+          {STATUS.busy.glyph} {agents.busy} working
+        </span>
+      )}
+    </>
+  );
+
+  // What the window can give the docked hub: activity bar 48, explorer, terminals' 240 minimum.
+  // ponytail: read at render, no resize listener; the CSS flex-shrink covers a window shrinking in between.
+  const dockMaxW = Math.max(280, Math.min(1200, window.innerWidth - 48 - (layout.sidebarCollapsed ? 0 : layout.sidebarWidth) - 240));
+  const dockW = Math.min(wb.dockWidth, dockMaxW);
 
   return (
     <>
@@ -1672,160 +2132,130 @@ export function App(): React.JSX.Element {
     <div
       className="app-shell"
       hidden={rerunOnboarding}
-      data-sidebar-collapsed={layout.sidebarCollapsed || undefined}
+      data-dock-full={dockFull || undefined}
       style={
         {
           "--sidebar-w": `${layout.sidebarWidth}px`,
           "--list-w": `${layout.listWidth}px`,
+          "--dock-w": `${dockW}px`,
         } as React.CSSProperties
       }
     >
-      <div className="workspace-grid">
-        <aside id="sidebar" className="sidebar" aria-label="Workspace navigation">
-          <div className="sidebar-head">
-            <span className="wordmark">
-              <Logo size={16} />
-              Panguyuban
-            </span>
-            <button
-              type="button"
-              className="collapse-btn"
-              aria-controls="sidebar"
-              aria-expanded={!layout.sidebarCollapsed}
-              aria-label={layout.sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-              title={layout.sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-              onClick={() => setLayout({ sidebarCollapsed: !layout.sidebarCollapsed })}
-            >
-              <Icon name={layout.sidebarCollapsed ? "expand" : "collapse"} size={14} />
-            </button>
-          </div>
-          {!layout.sidebarCollapsed && (
+      <div className="workbench">
+        <nav className="activity-bar" aria-label="Activities">
+          <span className="activity-logo" title="Panguyuban">
+            <Logo size={18} />
+          </span>
+          {isDev && (
+            <ActivityButton
+              icon="terminal"
+              label="Terminals"
+              current={activity === "terminal"}
+              badge={agents.waiting}
+              onSelect={() => pickActivity("terminal")}
+            />
+          )}
+          {hubs.map((hub) => (
+            <ActivityButton
+              key={hub.key}
+              icon={hub.icon}
+              label={hub.label}
+              current={activity === hub.key}
+              open={activeHubKey === hub.key}
+              onSelect={() => pickActivity(hub.key)}
+            />
+          ))}
+          <span className="activity-spacer" />
+          <ActivityButton
+            icon="settings"
+            label="Settings"
+            current={false}
+            open={section === "settings"}
+            onSelect={() => handleMenuSelect("settings")}
+          />
+          <button
+            type="button"
+            className="activity-mode"
+            aria-label={`${isDev ? "Developer" : "Non-developer"} mode, change it in Settings`}
+            title={`${isDev ? "Developer" : "Non-developer"} mode`}
+            onClick={() => handleMenuSelect("settings")}
+          >
+            {isDev ? "D" : "N"}
+          </button>
+        </nav>
+
+        {!layout.sidebarCollapsed && (
+          <aside id="sidebar" className="sidebar explorer" aria-label={`${activityLabel} explorer`}>
             <Splitter
-              label="Resize sidebar"
+              label="Resize explorer"
               controls="sidebar"
               value={layout.sidebarWidth}
               min={180}
-              max={360}
+              max={420}
               defaultValue={DEFAULT_LAYOUT.sidebarWidth}
               onChange={(sidebarWidth) => setLayout({ sidebarWidth })}
             />
-          )}
-
-          <nav className="sidebar-group" aria-label="Workspace">
-            {hubs.map((hub) => {
-              const meta = hubMeta(hub);
-              const targetSection = resolveHubTarget(hub, lastTabByHub);
-              const dragSection =
-                isDev && targetSection !== "terminal" && targetSection !== "settings" ? targetSection : null;
-              return (
-                <NavItem
-                  key={hub.key}
-                  icon={hub.icon}
-                  label={hub.label}
-                  count={meta.count}
-                  attention={meta.attention}
-                  waitingCount={meta.waitingCount}
-                  current={activeHubKey === hub.key}
-                  collapsed={layout.sidebarCollapsed}
-                  onSelect={() => handleMenuSelect(targetSection)}
-                  onDragPointerDown={
-                    dragSection
-                      ? (e) =>
-                          spaceDrag.beginDrag(
-                            {
-                              kind: "section",
-                              section: dragSection,
-                              ...SECTION_META[dragSection],
-                            },
-                            e
-                          )
-                      : undefined
-                  }
-                />
-              );
-            })}
-          </nav>
-
-          {isDev && (
-            <SidebarSpaces
-              spaces={spaces}
-              inTerminal={section === "terminal"}
-              hoverSpaceId={spaceDrag.drag?.hoverSpaceId}
-              dragging={Boolean(spaceDrag.drag)}
-              onOpen={openSpace}
-            />
-          )}
-        </aside>
-
-        <div className="stage">
-          {/* Hub sub-navigation bar for multi-tab hubs (Work, Agents, Studio, Toolbox). */}
-          {activeHub && activeHub.tabs.length > 1 && (
-            <div className="tabbar hub-tabbar" role="tablist" aria-label={activeHub.label}>
-              {activeHub.tabs.map((tab) => {
-                const current = section === tab.section;
-                const count = tabCount(tab.section);
-                const waiting = tab.section === "agents" ? agents.waiting : 0;
-                const dragSec =
-                  isDev && tab.section !== "terminal" && tab.section !== "settings" ? tab.section : null;
-                return (
-                  <button
-                    key={tab.section}
-                    type="button"
-                    role="tab"
-                    aria-selected={current}
-                    className="hub-tab"
-                    data-current={current || undefined}
-                    data-draggable={dragSec ? "true" : undefined}
-                    title={dragSec ? `Drag ${tab.label} onto a Space to split` : undefined}
-                    onPointerDown={
-                      dragSec
-                        ? (e) =>
-                            spaceDrag.beginDrag(
-                              {
-                                kind: "section",
-                                section: dragSec,
-                                label: tab.label,
-                                icon: tab.icon,
-                              },
-                              e
-                            )
-                        : undefined
-                    }
-                    onClick={() => handleMenuSelect(tab.section)}
-                  >
-                    <Icon name={tab.icon} size={14} />
-                    <span>{tab.label}</span>
-                    {waiting > 0 && (
-                      <span className="nav-waiting measured" title={`${waiting} waiting for you`}>
-                        ◆ {waiting}
-                      </span>
-                    )}
-                    {count !== undefined && count > 0 && (
-                      <span className="hub-tab-count measured">{count}</span>
-                    )}
-                  </button>
-                );
-              })}
+            <div className="explorer-head">
+              <h2 className="explorer-title">{activityLabel}</h2>
+              <button
+                type="button"
+                className="collapse-btn"
+                aria-controls="sidebar"
+                aria-expanded
+                aria-label="Hide explorer (⌘B)"
+                title="Hide explorer (⌘B)"
+                onClick={() => setLayout({ sidebarCollapsed: true })}
+              >
+                <Icon name="collapse" size={14} />
+              </button>
             </div>
-          )}
+            {activity === "terminal" ? (
+              <SidebarSpaces
+                spaces={spaces}
+                inTerminal={termVisible}
+                hoverSpaceId={spaceDrag.drag?.hoverSpaceId}
+                dragging={Boolean(spaceDrag.drag)}
+                sectionMeta={(s) => SECTION_META[s]}
+                onOpen={openSpace}
+              />
+            ) : (
+              renderExplorer()
+            )}
+          </aside>
+        )}
 
-          {/* Terminal tabs only belong to the terminals; other views get the full height. */}
-          {section === "terminal" && (
-            <div className="tabbar" role="toolbar" aria-label="Tabs">
+        {/* Always mounted in Developer mode (hidden only under a maximized hub) so shells keep running. */}
+        {isDev && (
+          <div className="stage center" hidden={dockFull}>
+            <div className="tabbar term-tabbar" role="toolbar" aria-label="Terminal tabs">
               {(spaces.active?.tabs ?? []).map((tab, idx) => {
-                const current = section === "terminal" && tab.id === spaces.currentTab?.id;
+                const current = tab.id === spaces.currentTab?.id;
+                const focused = findLeaf(tab.root, tab.focused);
+                const label = !focused
+                  ? `Tab ${idx + 1}`
+                  : isViewLeaf(focused)
+                    ? SECTION_META[focused.section].label
+                    : spaceName(spaces.paneCwdOf(focused.pane, focused.cwd));
+                const states = spaces.active
+                  ? spaces.agentsOf(spaces.active).filter((a) => a.tabId === tab.id).map((a) => a.session.status)
+                  : [];
+                const state = states.includes("waiting") ? "waiting" : states.includes("busy") ? "busy" : undefined;
+                const panes = paneIds(tab.root).length;
                 return (
-                  <div key={tab.id} className="tab" data-current={current || undefined}>
+                  <div key={tab.id} className="tab" data-current={current || undefined} data-state={state}>
                     <button
                       type="button"
                       className="tab-main"
                       aria-pressed={current}
+                      title={state ? `${label}: ${STATUS[state].label}` : label}
                       onClick={() => {
                         spaces.selectTab(tab.id);
-                        setSection("terminal");
+                        showTerminals();
                       }}
                     >
-                      <span aria-hidden="true">›_</span> {idx + 1}
+                      <span className="tab-glyph" aria-hidden="true">{state ? STATUS[state].glyph : "›_"}</span>
+                      {label}
+                      {panes > 1 && <span className="tab-panes">{panes}</span>}
                     </button>
                     <button
                       type="button"
@@ -1848,12 +2278,6 @@ export function App(): React.JSX.Element {
                 +
               </button>
               <span className="tabbar-spacer" />
-              {space?.branch && (
-                <span className="tabbar-meta" title={space.github_repo ? `${space.github_repo} (${space.branch})` : space.branch}>
-                  <Icon name="pr" size={12} />
-                  {space.branch}
-                </span>
-              )}
               {(["files", "changes"] as const).map((mode) => (
                 <button
                   key={mode}
@@ -1867,46 +2291,112 @@ export function App(): React.JSX.Element {
                 </button>
               ))}
             </div>
-          )}
+            <div className="term-area">
+              <TerminalStages
+                spaces={spaces}
+                shown={termVisible}
+                drag={spaceDrag.drag}
+                onStartPaneDrag={spaceDrag.beginDrag}
+                sectionMeta={(s) => SECTION_META[s]}
+                renderView={renderSection}
+                onPopOutSection={(s) => handleMenuSelect(s)}
+              />
 
-          {/* Always mounted in Developer mode (hidden off the terminals) so shells keep running. */}
-          {isDev && (
-          <div className="term-area" hidden={section !== "terminal"}>
-            <TerminalStages
-              spaces={spaces}
-              shown={section === "terminal"}
-              drag={spaceDrag.drag}
-              onStartPaneDrag={spaceDrag.beginDrag}
-              sectionMeta={(s) => SECTION_META[s]}
-              renderView={renderSection}
-              onPopOutSection={(s) => handleMenuSelect(s)}
-            />
+              {!spaces.currentTab && (
+                <main className="main-stage main-stage--single">
+                  <section className="pane">
+                    <div className="state-box" aria-live="polite">
+                      <h1>No terminals open</h1>
+                      <button type="button" className="btn btn--primary" onClick={openTerminalTab}>
+                        Open a terminal (⌘T)
+                      </button>
+                    </div>
+                  </section>
+                </main>
+              )}
 
-            {!spaces.currentTab && (
-              <main className="main-stage main-stage--single">
-                <section className="pane" aria-live="polite">
-                  <div className="state-box">
-                    <h1>No terminals open</h1>
-                    <button type="button" className="btn btn--primary" onClick={openTerminalTab}>
-                      Open a terminal (⌘T)
-                    </button>
-                  </div>
-                </section>
-              </main>
-            )}
-
-            {sidePanel && spaces.currentTab && (
-              <FolderPanel mode={sidePanel} cwd={spaces.cwdOf(spaces.active)} onClose={() => setSidePanel(null)} />
-            )}
+              {sidePanel && spaces.currentTab && (
+                <FolderPanel mode={sidePanel} cwd={spaces.cwdOf(spaces.active)} onClose={() => setSidePanel(null)} />
+              )}
+            </div>
           </div>
-          )}
+        )}
 
-          {section !== "terminal" && section !== "settings" && renderSection(section)}
+        {docked && (
+          <section className="dock" aria-label={dockLabel} data-full={dockFull || undefined}>
+            {!dockFull && (
+              <Splitter
+                leftEdge
+                label="Resize panel"
+                controls="dock"
+                value={dockW}
+                min={Math.min(360, dockMaxW)}
+                max={dockMaxW}
+                defaultValue={DEFAULT_WORKBENCH.dockWidth}
+                onChange={(dockWidth) => setWb({ dockWidth })}
+              />
+            )}
+            <header className="dock-head">
+              <h2 className="dock-title">{dockLabel}</h2>
+              {activeHub && activeHub.tabs.length > 1 && (
+                <nav className="dock-tabs" aria-label={activeHub.label}>
+                  {activeHub.tabs.map((tab) => {
+                    const current = section === tab.section;
+                    const count = tabCount(tab.section);
+                    const waiting = tab.section === "agents" ? agents.waiting : 0;
+                    return (
+                      <button
+                        key={tab.section}
+                        type="button"
+                        aria-current={current ? "page" : undefined}
+                        className="hub-tab"
+                        data-current={current || undefined}
+                        onClick={() => handleMenuSelect(tab.section)}
+                      >
+                        {tab.label}
+                        {waiting > 0 && (
+                          <span className="nav-waiting measured" title={`${waiting} waiting for you`}>
+                            ◆ {waiting}
+                          </span>
+                        )}
+                        {count !== undefined && count > 0 && <span className="hub-tab-count measured">{count}</span>}
+                      </button>
+                    );
+                  })}
+                </nav>
+              )}
+              <span className="tabbar-spacer" />
+              {isDev && section !== "settings" && (
+                <button
+                  type="button"
+                  className="collapse-btn"
+                  aria-pressed={wb.dockMax}
+                  aria-label={wb.dockMax ? "Restore beside the terminals (⌘\\)" : "Maximize (⌘\\)"}
+                  title={wb.dockMax ? "Restore beside the terminals (⌘\\)" : "Maximize (⌘\\)"}
+                  onClick={() => setWb({ dockMax: !wb.dockMax })}
+                >
+                  {wb.dockMax ? "⤡" : "⤢"}
+                </button>
+              )}
+              {isDev && (
+                <button
+                  type="button"
+                  className="collapse-btn"
+                  aria-label="Close panel and show the terminals (⌘J)"
+                  title="Close panel and show the terminals (⌘J)"
+                  onClick={() => setSection("terminal")}
+                >
+                  <Icon name="close" size={14} />
+                </button>
+              )}
+            </header>
+            <div id="dock" className="stage dock-body">
+          {section !== "settings" && renderSection(section)}
 
           {section === "settings" && dataState === "loading" && (
             <main className="main-stage main-stage--single">
-              <section className="pane" aria-live="polite">
-                <div className="state-box">
+              <section className="pane">
+                <div className="state-box" aria-live="polite">
                   <h1>Loading your workspace…</h1>
                   <div className="skeleton-line"></div>
                 </div>
@@ -1916,7 +2406,7 @@ export function App(): React.JSX.Element {
 
           {dataState !== "loading" && section === "settings" && (
             <main className="main-stage main-stage--single">
-              <section className="pane" aria-label="Settings">
+              <section className="pane settings-pane" aria-label="Settings">
                 <div className="pane-header">
                   <div>
                     <h1>Settings</h1>
@@ -1929,12 +2419,11 @@ export function App(): React.JSX.Element {
                       <h2>Workspace mode</h2>
                       <p>Switch between Developer and Non-Developer views anytime without losing saved data.</p>
                     </div>
-                    <div className="settings-body">
-                      <div className="mode-switcher" role="radiogroup" aria-label="Workspace mode">
+                    <div className="settings-body settings-mode-row">
+                      <div className="mode-switcher" role="group" aria-label="Workspace mode">
                         <button
                           type="button"
-                          role="radio"
-                          aria-checked={mode === "non-developer"}
+                          aria-pressed={mode === "non-developer"}
                           className={mode === "non-developer" ? "btn btn--primary" : "btn"}
                           onClick={() => switchMode("non-developer")}
                         >
@@ -1942,21 +2431,20 @@ export function App(): React.JSX.Element {
                         </button>
                         <button
                           type="button"
-                          role="radio"
-                          aria-checked={mode === "developer"}
+                          aria-pressed={mode === "developer"}
                           className={mode === "developer" ? "btn btn--primary" : "btn"}
                           onClick={() => switchMode("developer")}
                         >
                           Developer
                         </button>
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => setRerunOnboarding(true)}
-                        >
-                          Run setup again
-                        </button>
                       </div>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setRerunOnboarding(true)}
+                      >
+                        Run setup again
+                      </button>
                     </div>
                   </section>
 
@@ -1967,20 +2455,25 @@ export function App(): React.JSX.Element {
                     </div>
                     <ul className="settings-body feature-list">
                       {FEATURES.filter((f) => isFeatureAllowedInMode(f.key, mode)).map((f) => (
-                        <li key={f.key} className="feature-row">
+                        <li key={f.key}>
+                         <label className="feature-row">
                           <button
                             type="button"
                             role="switch"
                             className="switch"
                             aria-checked={features[f.key]}
-                            aria-label={f.label}
+                            aria-labelledby={`feat-${f.key}-name`}
+                            aria-describedby={`feat-${f.key}-note`}
                             onClick={() => setFeature(f.key, !features[f.key])}
                           />
                           <div className="feature-text">
-                            <span className="feature-name">{f.label}</span>
-                            <span className="feature-note">{f.what}</span>
-                            {f.cost && <span className="feature-note">{f.cost}</span>}
+                            <span className="feature-name" id={`feat-${f.key}-name`}>{f.label}</span>
+                            <span className="feature-note" id={`feat-${f.key}-note`}>
+                              {f.what}
+                              {f.cost && <><br />{f.cost}</>}
+                            </span>
                           </div>
+                         </label>
                         </li>
                       ))}
                     </ul>
@@ -1992,7 +2485,7 @@ export function App(): React.JSX.Element {
                       <p>How the app looks.</p>
                     </div>
                     <div className="settings-body">
-              <div className="field-group">
+              <div className="field-group settings-theme">
                 <label className="field-label" htmlFor="theme">
                   Theme
                 </label>
@@ -2245,10 +2738,10 @@ export function App(): React.JSX.Element {
                   {(features.tickets || features.prs || features.meetings) && (
                     <div className="settings-save">
                       <button type="button" className="btn btn--primary" onClick={handleSaveSettings}>
-                        Save connections
+                        Save connection settings
                       </button>
                       <span className="measured" role="status">
-                        {settingsStatus}
+                        {settingsStatus || "Saves Ticket tracker, Pull requests and Meetings."}
                       </span>
                     </div>
                   )}
@@ -2256,14 +2749,15 @@ export function App(): React.JSX.Element {
               </section>
             </main>
           )}
-        </div>
+            </div>
+          </section>
+        )}
       </div>
       <AgentFooter
         agents={agents}
         showLimits={isDev && features.agents}
-        settingsActive={section === "settings"}
+        lead={statusLead}
         onOpenAgents={() => handleMenuSelect("agents")}
-        onOpenSettings={() => handleMenuSelect("settings")}
       />
       <SpaceDragGhost drag={spaceDrag.drag} />
     </div>
@@ -2385,6 +2879,35 @@ type TicketView = "assigned" | "backlog" | "active" | "all";
 type PrView = "review" | "mine" | "merge" | "all";
 
 /** One sidebar row: icon, label, and optional active count. */
+/** One icon in the activity bar; `badge` counts agents waiting on you. */
+function ActivityButton(props: {
+  icon: IconName;
+  label: string;
+  /** Its explorer is showing. */
+  current: boolean;
+  /** Its hub is open in the dock. */
+  open?: boolean;
+  badge?: number;
+  onSelect: () => void;
+}) {
+  const waiting = props.badge !== undefined && props.badge > 0;
+  return (
+    <button
+      type="button"
+      className="activity-btn"
+      data-current={props.current || undefined}
+      data-open={props.open || undefined}
+      aria-pressed={props.current}
+      aria-label={waiting ? `${props.label}, ${props.badge} waiting for you` : props.label}
+      title={props.label}
+      onClick={props.onSelect}
+    >
+      <Icon name={props.icon} size={18} />
+      {waiting && <span className="activity-badge measured">{props.badge}</span>}
+    </button>
+  );
+}
+
 function NavItem(props: {
   icon: IconName;
   label: string;
@@ -2463,7 +2986,7 @@ type Layout = {
 };
 
 const DEFAULT_LAYOUT: Layout = {
-  sidebarCollapsed: false,
+  sidebarCollapsed: false, // the explorer column beside the activity bar
   buildCollapsed: false,
   detailFocused: false,
   sidebarWidth: 224,
@@ -2491,6 +3014,39 @@ function useLayout(): [Layout, (patch: Partial<Layout>) => void] {
   return [layout, (patch) => setLayoutState((l) => ({ ...l, ...patch }))];
 }
 
+/** What the explorer column lists: the terminals' Spaces tree, or one hub's views and items. */
+type Activity = "terminal" | HubKey;
+
+type Workbench = {
+  activity: Activity;
+  /** Width of the hub docked to the right of the terminals. */
+  dockWidth: number;
+  /** The docked hub takes the whole centre; terminals stay mounted underneath. */
+  dockMax: boolean;
+};
+
+const DEFAULT_WORKBENCH: Workbench = { activity: "terminal", dockWidth: 600, dockMax: false };
+const WORKBENCH_KEY = "panguyuban.workbench";
+
+/** Explorer activity and dock size, remembered on this machine (a new key; panguyuban.layout keeps its shape). */
+function useWorkbench(): [Workbench, (patch: Partial<Workbench>) => void] {
+  const [wb, setWbState] = useState<Workbench>(() => {
+    try {
+      return { ...DEFAULT_WORKBENCH, ...JSON.parse(localStorage.getItem(WORKBENCH_KEY) ?? "{}") };
+    } catch {
+      return DEFAULT_WORKBENCH;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(WORKBENCH_KEY, JSON.stringify(wb));
+    } catch {
+      // storage unavailable: the workbench just resets next launch
+    }
+  }, [wb]);
+  return [wb, (patch) => setWbState((w) => ({ ...w, ...patch }))];
+}
+
 /**
  * Drag handle on the right edge of a pane (WAI-ARIA window splitter): drag or
  * arrow keys resize, Home/End jump to min/max, Enter or double-click resets.
@@ -2503,8 +3059,11 @@ function Splitter(props: {
   max: number;
   defaultValue: number;
   onChange: (value: number) => void;
+  /** The handle sits on the pane's left edge, so dragging left grows it. */
+  leftEdge?: boolean;
 }) {
   const { value, min, max, defaultValue, onChange } = props;
+  const dir = props.leftEdge ? -1 : 1;
   const clamp = (v: number) => Math.round(Math.min(max, Math.max(min, v)));
 
   function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
@@ -2514,7 +3073,7 @@ function Splitter(props: {
     const startValue = value;
     handle.setPointerCapture(e.pointerId);
     document.documentElement.dataset.resizing = "true";
-    const move = (ev: PointerEvent) => onChange(clamp(startValue + ev.clientX - startX));
+    const move = (ev: PointerEvent) => onChange(clamp(startValue + dir * (ev.clientX - startX)));
     const up = () => {
       delete document.documentElement.dataset.resizing;
       handle.removeEventListener("pointermove", move);
@@ -2529,8 +3088,8 @@ function Splitter(props: {
   function handleKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
     const step = e.shiftKey ? 64 : 16;
     const next: Record<string, number> = {
-      ArrowLeft: value - step,
-      ArrowRight: value + step,
+      ArrowLeft: value - dir * step,
+      ArrowRight: value + dir * step,
       Home: min,
       End: max,
       Enter: defaultValue,
@@ -2544,6 +3103,7 @@ function Splitter(props: {
   return (
     <div
       className="splitter"
+      data-edge={props.leftEdge ? "left" : undefined}
       role="separator"
       aria-orientation="vertical"
       aria-label={props.label}

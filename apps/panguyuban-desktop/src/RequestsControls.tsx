@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef } from "react";
 import {
   formatVariableTooltip,
   hasVariableTokens,
@@ -10,6 +10,58 @@ import {
   type VarToken,
 } from "./requests_logic";
 import type { KeyValueRow } from "./requests_types";
+
+/** Shared modal shell: backdrop, dialog semantics, Escape-to-close, initial focus. */
+export function Dialog(props: {
+  onClose: () => void;
+  className: string;
+  onSubmit?: React.FormEventHandler<HTMLFormElement>;
+  children: React.ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement & HTMLFormElement>(null);
+  const closeRef = useRef(props.onClose);
+  closeRef.current = props.onClose;
+  const id = useId();
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const h = el.querySelector("h3");
+    if (h) {
+      h.id = id;
+      el.setAttribute("aria-labelledby", id);
+    }
+    // ponytail: first field, else first footer button (Cancel, safe for destructive confirms)
+    if (!el.contains(document.activeElement)) {
+      (
+        el.querySelector<HTMLElement>(
+          "input:not([hidden]):not([disabled]):not([type=hidden]),textarea:not([disabled]),select:not([disabled])",
+        ) ??
+        el.querySelector<HTMLElement>(".req-modal-foot button") ??
+        el.querySelector<HTMLElement>("button")
+      )?.focus();
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [id]);
+  const Tag = props.onSubmit ? "form" : "div";
+  return (
+    <div className="req-modal-backdrop" onClick={props.onClose}>
+      <Tag
+        ref={ref}
+        role="dialog"
+        aria-modal="true"
+        className={props.className}
+        onClick={(e: React.MouseEvent) => e.stopPropagation()}
+        onSubmit={props.onSubmit as never}
+      >
+        {props.children}
+      </Tag>
+    </div>
+  );
+}
 
 function renderVarTokens(tokens: VarToken[]): React.ReactNode {
   return tokens.map((tok, i) => {

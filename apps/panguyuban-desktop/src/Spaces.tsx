@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { type AgentSession, SpaceStatus, spaceStatus, type TermInfo } from "./api";
-import { HarnessIcon, shortModel, STATUS } from "./Agents";
+import { type AgentSession, SpaceStatus, spaceStatus, type TermInfo, termKillSession, termSessions } from "./api";
+import { HarnessIcon, STATUS } from "./Agents";
 import {
   computeDropEdge,
   type DropEdge,
@@ -16,6 +16,7 @@ import {
   type PaneNode,
   type PaneSplit,
   parseSaved,
+  sessionNames,
   snapshot,
   type Space,
   type SpaceViewSection,
@@ -172,6 +173,40 @@ export function useSpaces(sessions: AgentSession[], enabled = true) {
     return () => clearTimeout(timer);
   }, [enabled, list, active?.id, paneCwd, paneGroup, sessions]);
 
+  // Terminals live in tmux sessions that outlive the app, so removing one from the layout
+  // (close pane/tab/space) is what ends it. `ready` holds this off until the restore is settled.
+  const listRef = useRef(list);
+  listRef.current = list;
+  const knownSessions = useRef(new Set<string>());
+  const ready = useRef(false);
+  useEffect(() => {
+    const now = sessionNames(list);
+    if (ready.current) knownSessions.current.forEach((n) => now.has(n) || void termKillSession(n).catch(() => {}));
+    knownSessions.current = now;
+  }, [list]);
+
+  // Once after restore: sessions still running in tmux but missing from the layout come back as spaces.
+  useEffect(() => {
+    if (!enabled) return;
+    termSessions()
+      .then((all) => {
+        const known = sessionNames(listRef.current);
+        const orphans = all.filter((o) => !known.has(o.name));
+        if (orphans.length === 0) return;
+        const spaces = orphans.map((o): Space => {
+          const pane = newId();
+          const tab: TermTab = { id: newId(), root: { pane, cwd: o.cwd || HOME, session: o.name }, focused: pane };
+          return { id: newId(), tabs: [tab], activeTab: tab.id };
+        });
+        setList((cur) => [...cur, ...spaces]);
+      })
+      .catch(() => {})
+      .finally(() => {
+        ready.current = true;
+        knownSessions.current = sessionNames(listRef.current);
+      });
+  }, [enabled]);
+
   const cwds = [...new Set(list.map(cwdOf))];
   useEffect(() => {
     if (!enabled) return;
@@ -311,7 +346,7 @@ export function useSpaces(sessions: AgentSession[], enabled = true) {
 
       const movedLeaf: PaneLeaf = isViewLeaf(sourceLeaf)
         ? sourceLeaf
-        : { pane: sourceLeaf.pane, cwd: paneCwd[srcPaneId] ?? sourceLeaf.cwd };
+        : { pane: sourceLeaf.pane, cwd: paneCwd[srcPaneId] ?? sourceLeaf.cwd, session: sourceLeaf.session };
 
       return all
         .map((s) => {
@@ -387,6 +422,8 @@ export function useSpaces(sessions: AgentSession[], enabled = true) {
   return {
     resizeSplit,
     agentsOf,
+    /** The folder a pane's shell is in now, or where it started. */
+    paneCwdOf: (pane: string, fallback: string): string => paneCwd[pane] ?? fallback,
     showPane,
     list,
     active,
@@ -402,6 +439,12 @@ export function useSpaces(sessions: AgentSession[], enabled = true) {
     selectTab: (tabId: string) => active && updateSpace(active.id, (s) => ({ ...s, activeTab: tabId })),
     closeTab: (tabId: string) => active && updateTab(active.id, tabId, () => null),
     split,
+    setSession: (spaceId: string, tabId: string, paneId: string, name: string) =>
+      updateTab(spaceId, tabId, (t) => {
+        const leaf = findLeaf(t.root, paneId);
+        if (!leaf || isViewLeaf(leaf) || leaf.session === name) return t;
+        return { ...t, root: mapPane(t.root, paneId, (l) => ({ ...l, session: name })) ?? t.root };
+      }),
     splitWithSection,
     dropSectionOnSpace,
     movePane,
@@ -599,15 +642,30 @@ export function SpaceDragGhost({ drag }: { drag: SpaceDragState | null }) {
   );
 }
 
-/** Sidebar list of spaces: single-line folder rows, staying expanded whenever an agent is present. */
+/** Explorer tree: Spaces > tabs > panes, each pane with its agent's live state. */
 export function SidebarSpaces(props: {
   spaces: SpacesState;
   inTerminal?: boolean;
   hoverSpaceId?: string | null;
   dragging?: boolean;
+  sectionMeta: (section: SpaceViewSection) => SectionMeta;
   onOpen: (id: string) => void;
 }) {
   const { spaces } = props;
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [folded, setFolded] = useState<Set<string>>(() => new Set());
+  // ponytail: auto-cancel after 4s; WebKit may not focus buttons on click so blur alone is not enough
+  useEffect(() => {
+    if (!confirmId) return;
+    const t = setTimeout(() => setConfirmId(null), 4000);
+    return () => clearTimeout(t);
+  }, [confirmId]);
+  const toggleFold = (id: string) =>
+    setFolded((all) => {
+      const next = new Set(all);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   return (
     <nav className="sidebar-group sidebar-group--spaces" aria-label="Spaces">
       <div className="nav-group-head">
@@ -616,7 +674,7 @@ export function SidebarSpaces(props: {
           <Icon name="plus" size={13} />
         </button>
       </div>
-      <div className="spaces-list">
+      <div className="spaces-list" role="tree" aria-label="Spaces, tabs and panes">
         {spaces.list.map((space) => {
           const cwd = spaces.cwdOf(space);
           const name = spaceName(cwd);
@@ -624,13 +682,11 @@ export function SidebarSpaces(props: {
           const selected = space.id === spaces.active?.id;
           const current = Boolean(props.inTerminal && selected);
           const dropHover = props.hoverSpaceId === space.id;
-          const agents = [...spaces.agentsOf(space)].sort(
-            (a, b) => STATUS[a.session.status].rank - STATUS[b.session.status].rank
-          );
+          const agents = spaces.agentsOf(space);
           const waiting = agents.some((a) => a.session.status === "waiting");
-          const showAgents = agents.length > 0;
+          const open = !folded.has(space.id);
           return (
-            <div key={space.id} className="space-group">
+            <div key={space.id} className="space-group" role="treeitem" aria-expanded={open} aria-selected={selected}>
               <div
                 className="nav-item space-item"
                 data-space-drop={space.id}
@@ -642,16 +698,21 @@ export function SidebarSpaces(props: {
               >
                 <button
                   type="button"
+                  className="tree-twisty"
+                  aria-label={open ? `Fold ${name}` : `Unfold ${name}`}
+                  onClick={() => toggleFold(space.id)}
+                >
+                  <Icon name={open ? "chevronDown" : "chevronRight"} size={12} />
+                </button>
+                <button
+                  type="button"
                   className="nav-item-main"
                   aria-current={current ? "page" : undefined}
                   title={s?.branch ? `${cwd} (${s.branch})` : cwd}
                   onClick={() => props.onOpen(space.id)}
                 >
-                  <span className="nav-glyph space-badge" aria-hidden="true">
-                    {name.replace(/^[^a-z0-9]+/i, "")[0]?.toUpperCase() ?? "~"}
-                  </span>
                   <span className="nav-label">{name}</span>
-                  {selected && s?.branch && (
+                  {s?.branch && (
                     <span className="space-branch">
                       {s.ahead > 0 && `↑${s.ahead} `}
                       {s.behind > 0 && `↓${s.behind} `}
@@ -662,36 +723,78 @@ export function SidebarSpaces(props: {
                 <button
                   type="button"
                   className="refresh-btn space-remove"
-                  aria-label={`Close space ${name}`}
-                  title="Close space (ends its terminals)"
-                  onClick={() => spaces.remove(space.id)}
+                  data-confirm={confirmId === space.id || undefined}
+                  aria-label={confirmId === space.id ? `End terminals and close space ${name}` : `Close space ${name}`}
+                  title={confirmId === space.id ? "Click again to end its terminals" : "Close space (ends its terminals)"}
+                  onClick={() => {
+                    if (confirmId === space.id) {
+                      setConfirmId(null);
+                      spaces.remove(space.id);
+                    } else setConfirmId(space.id);
+                  }}
+                  onBlur={() => setConfirmId((c) => (c === space.id ? null : c))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setConfirmId(null);
+                  }}
                 >
-                  <Icon name="close" size={12} />
+                  {confirmId === space.id ? "End terminals?" : <Icon name="close" size={12} />}
                 </button>
               </div>
-              {showAgents && (
-                <div className="space-agents">
-                  {agents.map(({ session: a, tabId, pane }) => {
-                    const model = shortModel(a.model);
+              {open && (
+                <div className="tree-children" role="group">
+                  {space.tabs.map((tab, idx) => {
+                    const tabCurrent = selected && tab.id === space.activeTab;
+                    const panes = paneIds(tab.root);
                     return (
-                      <button
-                        key={pane}
-                        type="button"
-                        className="space-agent"
-                        data-status={a.status}
-                        title={`${a.name}${model ? ` (${model})` : ""} (${STATUS[a.status].label}, ${a.cwd})`}
-                        onClick={() => {
-                          spaces.showPane(space.id, tabId, pane);
-                          props.onOpen(space.id);
-                        }}
-                      >
-                        <span className="status-glyph" aria-label={STATUS[a.status].label}>
-                          {STATUS[a.status].glyph}
-                        </span>
-                        <HarnessIcon harness={a.harness} size={12} />
-                        {a.model?.toLowerCase().includes("gemini") && <HarnessIcon harness="gemini" size={12} />}
-                        <span className="space-agent-name">{a.name}</span>
-                      </button>
+                      <div key={tab.id} role="treeitem" aria-selected={tabCurrent} aria-expanded>
+                        <button
+                          type="button"
+                          className="tree-row tree-row--tab"
+                          data-current={(props.inTerminal && tabCurrent) || undefined}
+                          onClick={() => {
+                            spaces.showPane(space.id, tab.id, tab.focused);
+                            props.onOpen(space.id);
+                          }}
+                        >
+                          <Icon name="terminal" size={12} />
+                          <span className="tree-label">Tab {idx + 1}</span>
+                          {panes.length > 1 && <span className="tree-meta">{panes.length} panes</span>}
+                        </button>
+                        <div role="group">
+                          {panes.map((pane) => {
+                            const leaf = findLeaf(tab.root, pane)!;
+                            const agent = agents.find((a) => a.pane === pane)?.session;
+                            const folder = isViewLeaf(leaf)
+                              ? props.sectionMeta(leaf.section).label
+                              : spaceName(spaces.paneCwdOf(pane, leaf.cwd));
+                            const label = agent?.name ?? folder;
+                            const state = agent ? STATUS[agent.status] : null;
+                            return (
+                              <button
+                                key={pane}
+                                type="button"
+                                role="treeitem"
+                                aria-selected={tabCurrent && tab.focused === pane}
+                                className="tree-row tree-row--pane"
+                                data-status={agent?.status}
+                                data-current={(props.inTerminal && tabCurrent && tab.focused === pane) || undefined}
+                                title={agent ? `${agent.name} (${state!.label}, ${agent.cwd})` : folder}
+                                onClick={() => {
+                                  spaces.showPane(space.id, tab.id, pane);
+                                  props.onOpen(space.id);
+                                }}
+                              >
+                                <span className="status-glyph" aria-label={state ? state.label : undefined} aria-hidden={state ? undefined : true}>
+                                  {state ? state.glyph : isViewLeaf(leaf) ? "▤" : "›"}
+                                </span>
+                                {agent && <HarnessIcon harness={agent.harness} size={11} />}
+                                <span className="tree-label">{label}</span>
+                                {agent && folder !== name && <span className="tree-meta">{folder}</span>}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
@@ -726,12 +829,37 @@ export function TerminalStages(props: {
   onPopOutSection: (section: SpaceViewSection) => void;
 }) {
   const { spaces, drag } = props;
+  // In-memory zoom: tab id -> zoomed pane. Others stay mounted (display:none) so shells and xterm survive.
+  const [zoomed, setZoomed] = useState<Record<string, string | undefined>>({});
+  const toggleZoom = (tabId: string, pane: string) =>
+    setZoomed((z) => ({ ...z, [tabId]: z[tabId] === pane ? undefined : pane }));
+  const toggleRef = useRef<() => void>(() => {});
+  toggleRef.current = () => {
+    const tab = spaces.currentTab;
+    if (tab && layoutPanes(tab.root).length > 1) toggleZoom(tab.id, tab.focused);
+  };
+  // Cmd+Shift+Enter (Ctrl+Shift+Enter elsewhere) while focus is inside the visible stage; captured before xterm.
+  useEffect(() => {
+    const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Enter" || e.repeat || !e.shiftKey || e.altKey || (isMac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey)) return;
+      if (!(e.target as HTMLElement | null)?.closest?.(".term-stage:not([hidden])")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      toggleRef.current();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
   return (
     <>
-      {spaces.list.flatMap((space) =>
-        space.tabs.map((tab) => {
+      {spaces.list.flatMap((space) => {
+        const agents = spaces.agentsOf(space);
+        return space.tabs.map((tab) => {
           const visible = props.shown && space.id === spaces.active?.id && tab.id === spaces.currentTab?.id;
           const panes = layoutPanes(tab.root).sort(([a], [b]) => a.pane.localeCompare(b.pane));
+          // Zoom holds only while the zoomed pane keeps focus, so a split or focus move never lands on a hidden pane.
+          const zoomPane = panes.length > 1 && tab.focused === zoomed[tab.id] && panes.some(([l]) => l.pane === zoomed[tab.id]) ? zoomed[tab.id] : undefined;
           return (
             <main key={tab.id} className="main-stage term-stage" hidden={!visible}>
               {panes.map(([leaf, r]) => {
@@ -745,7 +873,12 @@ export function TerminalStages(props: {
                   <div
                     key={leaf.pane}
                     className="term-slot"
-                    style={{ left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%` }}
+                    hidden={Boolean(zoomPane) && zoomPane !== leaf.pane}
+                    style={
+                      zoomPane === leaf.pane
+                        ? { left: 0, top: 0, width: "100%", height: "100%", zIndex: 3 }
+                        : { left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%` }
+                    }
                   >
                     {isViewLeaf(leaf) ? (
                       <SpaceViewPane
@@ -777,10 +910,15 @@ export function TerminalStages(props: {
                       <TerminalView
                         cwd={leaf.cwd}
                         run={leaf.run}
+                        session={leaf.session}
+                        onSession={(name) => spaces.setSession(space.id, tab.id, leaf.pane, name)}
                         focused={visible && tab.focused === leaf.pane}
                         onFocus={() => spaces.focusPane(space.id, tab.id, leaf.pane)}
                         onInfo={(info) => spaces.reportInfo(leaf.pane, info)}
                         onSplit={(dir) => spaces.split(space.id, tab.id, leaf.pane, dir)}
+                        agent={agents.find((a) => a.pane === leaf.pane)?.session}
+                        zoomed={zoomPane === leaf.pane}
+                        onZoom={panes.length > 1 ? () => { spaces.focusPane(space.id, tab.id, leaf.pane); toggleZoom(tab.id, leaf.pane); } : undefined}
                         onClose={() => spaces.closePane(space.id, tab.id, leaf.pane)}
                         onHeaderPointerDown={(e) =>
                           props.onStartPaneDrag(
@@ -816,7 +954,7 @@ export function TerminalStages(props: {
                   </div>
                 );
               })}
-              {layoutSplits(tab.root).map(([path, split, r]) => (
+              {!zoomPane && layoutSplits(tab.root).map(([path, split, r]) => (
                 <PaneDivider
                   key={path}
                   split={split}
@@ -826,8 +964,8 @@ export function TerminalStages(props: {
               ))}
             </main>
           );
-        })
-      )}
+        });
+      })}
     </>
   );
 }

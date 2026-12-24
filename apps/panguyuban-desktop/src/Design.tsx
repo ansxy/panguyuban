@@ -1,10 +1,11 @@
-// ponytail: spike. The board lives in memory only; save it as design.excalidraw beside the PRD if this sticks.
+// ponytail: the board is saved per prototype in the app database (elements + background only, no files), so pasted images are not kept; save a design.excalidraw beside the PRD if that matters.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Excalidraw, convertToExcalidrawElements, getCommonBounds } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import "@excalidraw/excalidraw/index.css";
 import { type Builder, useAgentTurn } from "./Builder";
+import { usePersisted } from "./persisted";
 import { isLive, lockedDesign, userSays, type Project } from "./builder_flow";
 
 // Embeds whose link starts with this render the prototype instead of a web page.
@@ -68,9 +69,11 @@ function boardFor(html: string) {
     ];
   });
   // ponytail: the skeleton API has no embeddable type, so frames are made as rectangles and retyped.
-  return convertToExcalidrawElements(skeleton).map((e) =>
-    e.link?.startsWith(PREFIX) ? ({ ...e, type: "embeddable" } as unknown as typeof e) : e,
-  );
+  // customData tags generated elements so they are regenerated on load and never saved.
+  return convertToExcalidrawElements(skeleton).map((e) => {
+    const t = { ...e, customData: { board: true } };
+    return e.link?.startsWith(PREFIX) ? ({ ...t, type: "embeddable" } as unknown as typeof e) : t;
+  });
 }
 
 type Picked = { html: string; text: string };
@@ -125,9 +128,42 @@ function AgentTurn({ builder, project }: { builder: Builder; project: Project })
   return null;
 }
 
-export function DesignView({ builder }: { builder: Builder }) {
+type Saved = { elements: ExcalidrawElement[]; background?: string } | null;
+
+export function DesignView({ builder, onOpenPrototypes }: { builder: Builder; onOpenPrototypes?: () => void }) {
   const withDesign = builder.projects.filter((p) => p.designHtml);
   const [projectId, setProjectId] = useState(withDesign[0]?.id ?? "");
+  // Keyed so each prototype loads and saves its own board.
+  return (
+    <DesignBoard
+      key={projectId}
+      builder={builder}
+      projectId={projectId}
+      setProjectId={setProjectId}
+      onOpenPrototypes={onOpenPrototypes}
+    />
+  );
+}
+
+function DesignBoard({
+  builder,
+  projectId,
+  setProjectId,
+  onOpenPrototypes,
+}: {
+  builder: Builder;
+  projectId: string;
+  setProjectId: (id: string) => void;
+  onOpenPrototypes?: () => void;
+}) {
+  const withDesign = builder.projects.filter((p) => p.designHtml);
+  const [saved, setSaved, loaded, loadError] = usePersisted<Saved>(
+    `design.${projectId || "sample"}`,
+    "",
+    (raw) => JSON.parse(raw) as Saved,
+    null,
+  );
+  const savedSig = useRef("");
   const project = withDesign.find((p) => p.id === projectId);
   const html = project?.designHtml ?? SAMPLE_HTML;
   // The drawn shape over a screen that "Ask the agent" is about, and where its box sits on the board.
@@ -143,8 +179,9 @@ export function DesignView({ builder }: { builder: Builder }) {
   const [busy, setBusy] = useState(false);
   // Excalidraw keeps live frames above the drawing, so "draw" drops them beneath it to sketch on top.
   const [mode, setMode] = useState<"draw" | "try">("draw");
-  // Only the first version lays out the board; later versions refresh the frames and keep the drawings.
-  const elements = useMemo(() => boardFor(html), [projectId]);
+  // ponytail: frames are regenerated from the prototype each visit; only the user's drawings + background are saved.
+  const ready = loaded || !!loadError;
+  const elements = useMemo(() => (ready ? [...boardFor(html), ...(saved?.elements ?? [])] : []), [ready]);
   useEffect(() => {
     known.current = new Set(elements.map((e) => e.id));
     dismiss();
@@ -188,7 +225,7 @@ export function DesignView({ builder }: { builder: Builder }) {
       api.updateScene({ elements: [...scene, ...added] });
       api.scrollToContent(added, { fitToContent: true, animate: true });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(`Couldn't read that diagram: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -197,8 +234,8 @@ export function DesignView({ builder }: { builder: Builder }) {
   return (
     <div className="design-view">
       <div className="design-bar">
-        <label>
-          Prototype{" "}
+        <label className="design-pick">
+          <span>Prototype</span>
           <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
             {withDesign.length === 0 && <option value="">Sample (no prototypes yet)</option>}
             {withDesign.map((p) => (
@@ -216,12 +253,44 @@ export function DesignView({ builder }: { builder: Builder }) {
             Try screens
           </button>
         </div>
-        <textarea value={mermaid} onChange={(e) => setMermaid(e.target.value)} rows={3} spellCheck={false} />
-        <button type="button" onClick={addDiagram} disabled={busy || !api}>
-          {busy ? "Drawing…" : "Add Mermaid diagram"}
-        </button>
-        {error && <span className="design-error">{error}</span>}
+        <details className="design-diagram">
+          <summary title="Add flow diagram"><span className="design-diagram-label">Add flow diagram</span></summary>
+          <div className="design-diagram-pop">
+          <label className="field-group">
+            <span className="field-label">Diagram text (Mermaid)</span>
+            <textarea
+              className="input-field"
+              value={mermaid}
+              onChange={(e) => setMermaid(e.target.value)}
+              rows={4}
+              spellCheck={false}
+            />
+          </label>
+          <button type="button" className="btn" onClick={addDiagram} disabled={busy || !api}>
+            {busy ? "Drawing…" : "Add diagram to board"}
+          </button>
+          {error && (
+            <span className="design-error" role="alert">
+              {error}
+            </span>
+          )}
+          </div>
+        </details>
       </div>
+      {!project && (
+        <p className="field-help design-status">
+          This is a sample board. Make a prototype to design your own.{" "}
+          {onOpenPrototypes && (
+            <button type="button" className="btn" onClick={onOpenPrototypes}>
+              Go to Prototypes
+            </button>
+          )}
+        </p>
+      )}
+      {mode === "draw" && !lastAsk && !circled && (
+        <span className="field-help design-status">Circle part of a screen to ask for a change</span>
+      )}
+      {loadError && <span className="design-error design-status">Couldn't load the saved board: {loadError}</span>}
       {project?.designPending ? (
         <span className="field-help design-status">The agent is changing the prototype{lastAsk ? `: ${lastAsk}` : ""}…</span>
       ) : project?.agentError ? (
@@ -237,6 +306,7 @@ export function DesignView({ builder }: { builder: Builder }) {
               left: `clamp(8px, ${circled.x}px, calc(100% - min(440px, 90%) - 8px))`,
               top: `min(${circled.y}px, calc(100% - 64px))`,
             }}
+            onKeyDown={(e) => e.key === "Escape" && dismiss()}
             onSubmit={(e) => {
               e.preventDefault();
               void askAgent();
@@ -269,51 +339,71 @@ export function DesignView({ builder }: { builder: Builder }) {
             </button>
           </form>
         )}
-        <Excalidraw
-          key={projectId}
-          theme="dark"
-          excalidrawAPI={setApi}
-          // ponytail: a transparent canvas lets the frames show through; picking a canvas colour in the menu hides them again.
-          initialData={{ elements, scrollToContent: true, appState: { viewBackgroundColor: "transparent" } }}
-          onChange={(els, appState) => {
-            const live = els.filter((e) => !e.isDeleted);
-            const overScreen = (e?: ExcalidrawElement) =>
-              e && e.type !== "embeddable" && frameUnder(live, e) ? e : undefined;
-            let shape: ExcalidrawElement | undefined = live.find((e) => e.id === circledId.current);
-            // A shape just finished over a screen. A pen stroke is never selected afterwards, so selection alone misses it.
-            if (!appState.newElement && !appState.multiElement) {
-              const fresh = live.filter((e) => !known.current.has(e.id));
-              fresh.forEach((e) => known.current.add(e.id));
-              shape = overScreen(fresh[fresh.length - 1]) ?? shape;
+        {ready && (
+          <Excalidraw
+            theme="dark"
+            excalidrawAPI={setApi}
+            // ponytail: a transparent canvas lets the frames show through; picking a canvas colour in the menu hides them again.
+            initialData={{
+              elements,
+              scrollToContent: true,
+              appState: {
+                viewBackgroundColor: saved?.background ?? "transparent",
+              },
+            }}
+            onChange={(els, appState) => {
+              const live = els.filter((e) => !e.isDeleted);
+              // Saved only when something changed (not on every pan or zoom).
+              const mine = live.filter((e) => !e.customData?.board);
+              const sig = mine.map((e) => `${e.id}:${e.version}`).join() + appState.viewBackgroundColor;
+              // Not while a shape is mid-draw/drag/resize: setSaved re-renders the whole board on every pointermove.
+              const drawing =
+                appState.newElement || appState.multiElement || appState.resizingElement || appState.selectedElementsAreBeingDragged;
+              if (sig !== savedSig.current && !drawing) {
+                savedSig.current = sig;
+                setSaved({
+                  elements: mine as ExcalidrawElement[],
+                  background: appState.viewBackgroundColor,
+                });
+              }
+              const overScreen = (e?: ExcalidrawElement) =>
+                e && e.type !== "embeddable" && frameUnder(live, e) ? e : undefined;
+              let shape: ExcalidrawElement | undefined = live.find((e) => e.id === circledId.current);
+              // A shape just finished over a screen. A pen stroke is never selected afterwards, so selection alone misses it.
+              if (!appState.newElement && !appState.multiElement) {
+                const fresh = live.filter((e) => !known.current.has(e.id));
+                fresh.forEach((e) => known.current.add(e.id));
+                shape = overScreen(fresh[fresh.length - 1]) ?? shape;
+              }
+              const ids = Object.keys(appState.selectedElementIds).filter((id) => appState.selectedElementIds[id]);
+              if (ids.length === 1) shape = overScreen(live.find((e) => e.id === ids[0])) ?? shape;
+              circledId.current = shape?.id ?? "";
+              const zoom = appState.zoom.value;
+              const b = shape && boundsOf(shape);
+              const next = shape &&
+                b && {
+                  id: shape.id,
+                  x: Math.round((b.x + appState.scrollX) * zoom),
+                  y: Math.round((b.y + b.h + appState.scrollY) * zoom + 8),
+                };
+              setCircled((prev) =>
+                prev?.id === next?.id && prev?.x === next?.x && prev?.y === next?.y ? prev : (next ?? null),
+              );
+            }}
+            validateEmbeddable={(link) => link.startsWith(PREFIX) || undefined}
+            renderEmbeddable={(el) =>
+              el.link?.startsWith(PREFIX) ? (
+                <iframe
+                  title="Prototype screen"
+                  data-frame={el.id}
+                  sandbox="allow-scripts allow-forms"
+                  srcDoc={el.link === PREFIX ? lockedDesign(html + PICK) : oneStep(html, el.link.slice(PREFIX.length))}
+                  style={{ width: "100%", height: "100%", border: 0, background: "var(--color-canvas-light)" }}
+                />
+              ) : null
             }
-            const ids = Object.keys(appState.selectedElementIds).filter((id) => appState.selectedElementIds[id]);
-            if (ids.length === 1) shape = overScreen(live.find((e) => e.id === ids[0])) ?? shape;
-            circledId.current = shape?.id ?? "";
-            const zoom = appState.zoom.value;
-            const b = shape && boundsOf(shape);
-            const next = shape &&
-              b && {
-                id: shape.id,
-                x: Math.round((b.x + appState.scrollX) * zoom),
-                y: Math.round((b.y + b.h + appState.scrollY) * zoom + 8),
-              };
-            setCircled((prev) =>
-              prev?.id === next?.id && prev?.x === next?.x && prev?.y === next?.y ? prev : (next ?? null),
-            );
-          }}
-          validateEmbeddable={(link) => link.startsWith(PREFIX) || undefined}
-          renderEmbeddable={(el) =>
-            el.link?.startsWith(PREFIX) ? (
-              <iframe
-                title="Prototype screen"
-                data-frame={el.id}
-                sandbox="allow-scripts allow-forms"
-                srcDoc={el.link === PREFIX ? lockedDesign(html + PICK) : oneStep(html, el.link.slice(PREFIX.length))}
-                style={{ width: "100%", height: "100%", border: 0, background: "var(--color-canvas-light)" }}
-              />
-            ) : null
-          }
-        />
+          />
+        )}
       </div>
     </div>
   );

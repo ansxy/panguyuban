@@ -9,7 +9,7 @@ import {
   RuntimeSnapshot,
   runtimeSnapshot,
 } from "./api";
-import { shortPath } from "./Agents";
+import { DrillBack, shortPath } from "./Agents";
 import { FilterTabs } from "./ui";
 
 const RUNTIME_POLL_MS = 5_000;
@@ -77,8 +77,8 @@ export function useRuntime(active: boolean, enabled = true) {
 
   async function actContainer(item: ContainerItem, action: ContainerAction) {
     const key = `c:${item.id}`;
-    setBusy(key, true);
     setActionError(null);
+    setBusy(key, true);
     try {
       await runContainerAction(item.id, item.cli, action);
       await new Promise((r) => setTimeout(r, 250));
@@ -92,8 +92,8 @@ export function useRuntime(active: boolean, enabled = true) {
 
   async function killPort(item: PortItem, force = false) {
     const key = `p:${item.pid}`;
-    setBusy(key, true);
     setActionError(null);
+    setBusy(key, true);
     try {
       await killPortProcess(item.pid, force);
       await new Promise((r) => setTimeout(r, 250));
@@ -135,6 +135,7 @@ export function useRuntime(active: boolean, enabled = true) {
     activeCount,
     error,
     actionError,
+    dismissActionError: () => setActionError(null),
     refreshing,
     busyKeys,
     tab,
@@ -174,6 +175,7 @@ export function RuntimeView(props: {
     ports,
     error,
     actionError,
+    dismissActionError,
     busyKeys,
     tab,
     setTab,
@@ -186,6 +188,8 @@ export function RuntimeView(props: {
 
   const [containerFilter, setContainerFilter] = useState<ContainerFilter>("all");
   const [query, setQuery] = useState("");
+  // In a narrow panel the list and the detail take turns (see DrillBack).
+  const [open, setOpen] = useState(false);
   const needle = query.trim().toLowerCase();
 
   const stoppedCount = containers.length - runningContainers.length;
@@ -281,15 +285,23 @@ export function RuntimeView(props: {
           </label>
           <input
             id="runtime-search"
+            className="input-field"
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={tab === "containers" ? "Filter containers, images, ports…" : "Filter ports, processes, folders…"}
+            placeholder={tab === "containers" ? "Filter…" : "Filter…"}
           />
         </div>
 
         {error && <p className="agent-error">Could not read runtime: {error}</p>}
-        {actionError && <p className="agent-error">{actionError}</p>}
+        {actionError && (
+          <p className="agent-error" role="alert">
+            {actionError}{" "}
+            <button type="button" className="refresh-btn" aria-label="Dismiss error" onClick={dismissActionError}>
+              ×
+            </button>
+          </p>
+        )}
 
         {tab === "containers" ? (
           <>
@@ -314,7 +326,10 @@ export function RuntimeView(props: {
                         className="ticket-row"
                         data-selected={selected ? "true" : "false"}
                         aria-current={selected ? "true" : undefined}
-                        onClick={() => setSelectedKey(`c:${c.id}`)}
+                        onClick={() => {
+                          setSelectedKey(`c:${c.id}`);
+                          setOpen(true);
+                        }}
                       >
                         <span className="ticket-row-top">
                           <span className="agents-name">{c.name}</span>
@@ -359,7 +374,10 @@ export function RuntimeView(props: {
                     className="ticket-row"
                     data-selected={selected ? "true" : "false"}
                     aria-current={selected ? "true" : undefined}
-                    onClick={() => setSelectedKey(`p:${p.pid}`)}
+                    onClick={() => {
+                      setSelectedKey(`p:${p.pid}`);
+                      setOpen(true);
+                    }}
                   >
                     <span className="ticket-row-top">
                       <span className="agents-name">
@@ -384,7 +402,8 @@ export function RuntimeView(props: {
         )}
       </section>
 
-      <section className="pane pane--detail ticket-detail" aria-label="Runtime details">
+      <section className="pane pane--detail ticket-detail" data-drill={open ? "open" : "closed"} aria-label="Runtime details">
+        <DrillBack open={open} label={tab === "containers" ? "Containers" : "Ports"} onBack={() => setOpen(false)} />
         {tab === "containers" && selectedContainer ? (
           <ContainerDetail
             item={selectedContainer}
@@ -395,6 +414,7 @@ export function RuntimeView(props: {
           />
         ) : tab === "ports" && selectedPort ? (
           <PortDetail
+            key={selectedPort.pid}
             item={selectedPort}
             busy={Boolean(busyKeys[`p:${selectedPort.pid}`])}
             focusButton={props.focusButton}
@@ -525,6 +545,7 @@ function PortDetail(props: {
   onOpenPort: (port: number) => void;
 }) {
   const { item, busy } = props;
+  const [confirmForce, setConfirmForce] = useState(false);
   const proj = folderName(item.cwd);
   return (
     <>
@@ -562,14 +583,28 @@ function PortDetail(props: {
         >
           {busy ? "Stopping…" : "Kill"}
         </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={busy}
-          onClick={() => props.onKill(true)}
-        >
-          Force kill
-        </button>
+        {confirmForce ? (
+          <>
+            <button
+              type="button"
+              className="btn btn--danger"
+              disabled={busy}
+              onClick={() => {
+                setConfirmForce(false);
+                props.onKill(true);
+              }}
+            >
+              Confirm force kill
+            </button>
+            <button type="button" className="btn" onClick={() => setConfirmForce(false)}>
+              Cancel
+            </button>
+          </>
+        ) : (
+          <button type="button" className="btn" disabled={busy} onClick={() => setConfirmForce(true)}>
+            Force kill
+          </button>
+        )}
       </div>
 
       <dl className="pr-facts">

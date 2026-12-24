@@ -815,8 +815,20 @@ fn term_open(
     cols: u16,
     rows: u16,
     cwd: String,
-) -> Result<u32, String> {
-    terms.open(cols, rows, &cwd)
+    session: Option<String>,
+) -> Result<terminal::Opened, String> {
+    terms.open(cols, rows, &cwd, session)
+}
+
+/// Ends a tmux-backed terminal for good (the user closed it).
+#[tauri::command]
+fn term_kill_session(name: String) -> Result<(), String> {
+    terminal::kill_session(&name)
+}
+
+#[tauri::command]
+fn term_sessions() -> Vec<terminal::TmuxSession> {
+    terminal::list_sessions()
 }
 
 /// Next chunk of shell output as raw bytes; an empty buffer means the shell exited.
@@ -874,7 +886,9 @@ fn check_app_data_key(key: &str) -> Result<(), String> {
         | "memory"
         | "handoffs"
         | "providers"
-        | "roster" => Ok(()),
+        | "roster"
+        | "knowledge_notes"
+        | "knowledge_prefs" => Ok(()),
         _ => Err(format!("unknown app data key: {key}")),
     }
 }
@@ -1098,6 +1112,14 @@ async fn folder_changes(path: String) -> Result<Vec<String>, String> {
         .map_err(|e| e.to_string())?
 }
 
+/// Lists markdown docs strictly inside a single project folder for Knowledge Base.
+#[tauri::command]
+async fn knowledge_list_docs(path: String) -> Result<Vec<spaces::KnowledgeDocEntry>, String> {
+    tokio::task::spawn_blocking(move || spaces::knowledge_docs(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn term_close(terms: tauri::State<'_, terminal::Terminals>, id: u32) {
     terms.close(id)
@@ -1273,12 +1295,15 @@ pub fn run() {
             term_write,
             term_resize,
             term_close,
+            term_kill_session,
+            term_sessions,
             term_info,
             term_open_target,
             space_status,
             folder_list,
             folder_read_file,
             folder_changes,
+            knowledge_list_docs,
             send_http,
             cancel_http,
             requests_load_workspace,

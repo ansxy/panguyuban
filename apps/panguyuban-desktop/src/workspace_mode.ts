@@ -41,6 +41,7 @@ export function presetFeaturesForMode(mode: WorkspaceMode): Record<FeatureKey, b
   return {
     tickets: true,
     prs: isDev,
+    knowledge: true,
     agents: isDev,
     runtime: isDev,
     meetings: true,

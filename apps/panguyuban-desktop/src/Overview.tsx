@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AgentSession, CalendarEvent, calendarEvents, folderList, openMeeting, PullRequest, Ticket } from "./api";
-import { duration, HarnessIcon, shortPath, useNow } from "./Agents";
+import { duration, HarnessIcon, shortModel, shortPath, useNow } from "./Agents";
+import { minutesLabel, projectName, todayHeadline } from "./today_logic";
 import { type BotsState } from "./Bots";
 import { type RuntimeState } from "./Runtime";
 import { type Project, stagesFor } from "./builder_flow";
@@ -94,11 +95,15 @@ export function OverviewView(props: {
   const liveAgents = props.agents
     .filter((a) => a.status !== "idle")
     .sort((a, b) => Number(b.status === "waiting") - Number(a.status === "waiting"));
-  const waiting = liveAgents.filter((a) => a.status === "waiting").length;
+  const waitingAgents = liveAgents.filter((a) => a.status === "waiting");
+  const busyAgents = liveAgents.filter((a) => a.status === "busy");
+  const waiting = waitingAgents.length;
+  const showAgents = visible.has("agents");
+  const headline = showAgents ? todayHeadline(waiting, busyAgents.length) : null;
   const recentPrototypes = (props.prototypes ?? []).slice(0, 5);
   const anyCard =
     visible.has("bots") ||
-    visible.has("agents") ||
+    (showAgents && !headline) ||
     visible.has("runtime") ||
     visible.has("reviewPrs") ||
     visible.has("mergePrs") ||
@@ -113,12 +118,14 @@ export function OverviewView(props: {
           <span className="measured">
             {new Date(now).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}
           </span>
-          <h1>{greeting(now)}</h1>
+          <h1 className={headline ? "today-hero" : undefined} data-muted={headline?.muted || undefined}>
+            {headline ? headline.text : greeting(now)}
+          </h1>
         </div>
         <div className="pane-tools">
-          {showMeetings && (
+          {showMeetings && meetingsLeft > 0 && (
             <span className="lead overview-summary">
-              {meetingsLeft ? `${meetingsLeft} meeting${meetingsLeft === 1 ? "" : "s"} left today` : "No more meetings today"}
+              {`${meetingsLeft} meeting${meetingsLeft === 1 ? "" : "s"} left today`}
             </span>
           )}
           {props.onToggleWidget && (
@@ -192,6 +199,41 @@ export function OverviewView(props: {
       ) : (
       <div className="overview-layout" data-no-rail={!showMeetings || undefined}>
         <div className="overview-main">
+          {showAgents && waiting > 0 && (
+            <div className="today-queue">
+              {waitingAgents.map((a) => (
+                <div key={a.session_id} className="today-card">
+                  <div className="today-card-text">
+                    <strong title={a.cwd}>{projectName(a.cwd)}</strong>
+                    <span className="today-meta">
+                      {[a.harness, `waiting ${minutesLabel(now - a.status_since_ms)}`, shortModel(a.model)]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                  </div>
+                  <button type="button" className="btn btn--primary" onClick={() => props.onOpenAgent(a.session_id)}>
+                    Open session
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          {showAgents && busyAgents.length > 0 && (
+            <div className="today-working">
+              <h2 className="today-working-title">Working right now</h2>
+              <ul>
+                {busyAgents.map((a) => (
+                  <li key={a.session_id}>
+                    <button type="button" onClick={() => props.onOpenAgent(a.session_id)}>
+                      <span className="today-dot" aria-hidden="true" />
+                      <span className="today-working-name">{projectName(a.cwd)}</span>
+                      <span className="today-meta">working {minutesLabel(now - a.status_since_ms).replace("just now", "<1 min")}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {showMeetings && <MeetingNow events={cal.events} error={cal.error} now={now} />}
 
           {anyCard && (
@@ -199,7 +241,8 @@ export function OverviewView(props: {
             {visible.has("bots") && props.bots && (
               <BotsOverviewCard bots={props.bots} onOpenBot={props.onOpenBot} />
             )}
-            {visible.has("agents") && (
+            {/* The Today hero already lists live agents; the card is only the empty state now. */}
+            {showAgents && !headline && (
             <Card title="Agents" alert={waiting > 0} empty="No agents working">
               {liveAgents.map((a) => (
                 <Row

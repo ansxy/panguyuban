@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 const ICONS = {
   home: "M2.5 7.5 8 3l5.5 4.5V13a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5z M6.5 13.5v-4h3v4",
@@ -11,6 +11,7 @@ const ICONS = {
   design: "M3 13l.5-2.5 7-7 2 2-7 7z M9 5l2 2",
   requests: "M3 5.5h9.5 M10 3l2.5 2.5L10 8 M13 10.5H3.5 M6 8l-2.5 2.5L6 13",
   memory: "M3.5 2.5h9v11l-4.5-2.5-4.5 2.5z",
+  knowledge: "M2.5 3.5h4a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 0-1.5-1.5h-4z M13.5 3.5h-4A1.5 1.5 0 0 0 8 5v8a1.5 1.5 0 0 1 1.5-1.5h4z",
   tools: "M10.8 2.8a3.2 3.2 0 0 0-3.6 4.6L3 11.6 4.4 13l4.2-4.2a3.2 3.2 0 0 0 4.6-3.6l-1.9 1.9-1.8-.6-.6-1.8z",
   settings: "M10 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0z M6.6 2.5h2.8l.4 1.5a4.3 4.3 0 0 1 1.1.6l1.5-.4 1.4 2.4-1.1 1.1a4.5 4.5 0 0 1 0 1.2l1.1 1.1-1.4 2.4-1.5-.4a4.3 4.3 0 0 1-1.1.6l-.4 1.5H6.6l-.4-1.5a4.3 4.3 0 0 1-1.1-.6l-1.5.4-1.4-2.4 1.1-1.1a4.5 4.5 0 0 1 0-1.2L2.2 6.6l1.4-2.4 1.5.4a4.3 4.3 0 0 1 1.1-.6z",
   collapse: "M7.5 4l-4 4 4 4 M12.5 4l-4 4 4 4",
@@ -155,5 +156,64 @@ export function DiffFiles({ lines }: { lines: string[] }) {
         </details>
       ))}
     </div>
+  );
+}
+
+/** Secondary actions behind one small "More" button; closes on pick, outside click or Escape. */
+export function MoreActions({ label = "More actions", children }: { label?: string; children: React.ReactNode }) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) ref.current.open = false;
+    };
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !ref.current?.open) return;
+      e.stopPropagation();
+      ref.current.open = false;
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", onEscape, true);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", onEscape, true);
+    };
+  }, [open]);
+  return (
+    <details
+      ref={ref}
+      className="more-actions"
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+      onClick={(e) => {
+        if (ref.current && (e.target as HTMLElement).closest(".more-actions-menu button:not(:disabled), .more-actions-menu a")) {
+          ref.current.open = false;
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && ref.current?.open) {
+          e.stopPropagation();
+          ref.current.open = false;
+          ref.current.querySelector("summary")?.focus();
+        }
+      }}
+    >
+      <summary className="btn btn--sm more-actions-btn" aria-label={label} title={label}>
+        More <Icon name="chevronDown" size={12} />
+      </summary>
+      <div className="more-actions-menu" role="group" aria-label={label}>
+        {children}
+      </div>
+    </details>
+  );
+}
+
+/** "‹ Tickets": returns from a drilled-in detail to its list; only shown when the panel is narrow. */
+export function BackRow({ label, onBack, className = "work-back" }: { label: string; onBack: () => void; className?: string }) {
+  return (
+    <button type="button" className={className} onClick={onBack}>
+      <Icon name="prev" size={14} />
+      <span>{label}</span>
+    </button>
   );
 }

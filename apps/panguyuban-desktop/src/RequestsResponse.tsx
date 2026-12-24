@@ -12,6 +12,7 @@ import {
 } from "./requests_logic";
 import type { EnvironmentConfig, EnvVariable, RequestFile, SavedExample } from "./requests_types";
 import type { RequestOutcome } from "./use_requests";
+import { Dialog } from "./RequestsControls";
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -37,6 +38,7 @@ interface Props {
   compareExampleId: string | null;
   onClearCompareExample: () => void;
   onCancel: () => void;
+  onRetry: () => void;
   onSaveExample: (example: SavedExample) => Promise<void>;
   onExtractToEnv: (key: string, value: string, secret?: boolean) => Promise<void>;
 }
@@ -50,6 +52,7 @@ export function RequestsResponse({
   compareExampleId,
   onClearCompareExample,
   onCancel,
+  onRetry,
   onSaveExample,
   onExtractToEnv,
 }: Props) {
@@ -128,6 +131,20 @@ export function RequestsResponse({
     const hit = res.headers.find(([k]) => k.toLowerCase() === "content-type");
     return hit ? hit[1] : null;
   }, [res]);
+
+  // Why "Pretty" is showing raw text: body looks like JSON but could not be formatted.
+  const jsonNote = useMemo(() => {
+    if (!res || formatMode !== "pretty" || displayText !== res.body) return null;
+    const t = res.body.replace(/^\uFEFF/, "").trimStart();
+    if (!/json/i.test(responseContentType ?? "") && t[0] !== "{" && t[0] !== "[") return null;
+    if (res.truncated) return "Truncated — showing raw";
+    try {
+      JSON.parse(t);
+      return null; // already pretty
+    } catch {
+      return "Not valid JSON — showing raw";
+    }
+  }, [res, formatMode, displayText, responseContentType]);
 
   useEffect(() => {
     if (matchedLines.length === 0 || !codeContainerRef.current) return;
@@ -253,6 +270,15 @@ export function RequestsResponse({
       <div className="req-response req-empty" aria-live="polite">
         <strong>Request did not complete</strong>
         <p className="req-error">{outcome.error}</p>
+        {/\{\{[^}]+\}\}/.test(outcome.error) && (
+          <p className="req-note">Hint: a {"{{variable}}"} is unresolved. Pick an environment or define it in Environments.</p>
+        )}
+        {/timed? ?out/i.test(outcome.error) && (
+          <p className="req-note">Hint: the server did not answer in time. Check the URL and your network, then retry.</p>
+        )}
+        <button type="button" className="refresh-btn" onClick={onRetry}>
+          Retry
+        </button>
       </div>
     );
   }
@@ -503,12 +529,19 @@ export function RequestsResponse({
             ))}
           </div>
         ) : (
+          <>
+          {jsonNote && (
+            <p className="req-note" role="status">
+              {jsonNote}
+            </p>
+          )}
           <CodeView
             text={displayText}
             wrap={wrap}
             contentType={responseContentType}
             containerRef={codeContainerRef}
           />
+          </>
         )
       ) : (
         <div className="req-panel" role="tabpanel">
@@ -522,8 +555,7 @@ export function RequestsResponse({
       )}
 
       {saveModal && (
-        <div className="req-modal-backdrop" onClick={() => setSaveModal(null)}>
-          <form className="req-modal req-modal--md" onClick={(e) => e.stopPropagation()} onSubmit={confirmSaveExample}>
+        <Dialog onClose={() => setSaveModal(null)} className="req-modal req-modal--md" onSubmit={confirmSaveExample}>
             <h3>Save Response as Example</h3>
             {activeEnv?.isProtected && (
               <p className="req-warn-banner">
@@ -562,8 +594,7 @@ export function RequestsResponse({
                 Save example
               </button>
             </div>
-          </form>
-        </div>
+        </Dialog>
       )}
     </div>
   );

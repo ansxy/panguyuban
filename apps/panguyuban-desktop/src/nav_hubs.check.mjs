@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
-import { hubForSection, resolveHubTarget, visibleHubs } from "./nav_hubs.ts";
+import { hubForSection, landingSection, resolveHubTarget, visibleHubs } from "./nav_hubs.ts";
 import { presetFeaturesForMode } from "./workspace_mode.ts";
 
-// Developer mode with all features on compacts 11 items into 5 hubs.
+// Developer mode with all features on: 6 hubs, in activity-bar order after Terminals.
 const devHubs = visibleHubs("developer", presetFeaturesForMode("developer"));
 assert.deepEqual(
   devHubs.map((h) => h.key),
-  ["overview", "work", "agents", "studio", "toolbox"]
+  ["agents", "work", "overview", "studio", "toolbox", "knowledge"]
 );
 assert.deepEqual(
   devHubs.map((h) => h.label),
-  ["Overview", "Work", "Agents", "Studio", "Toolbox"]
+  ["Agents", "Work", "Today", "Studio", "Toolbox", "Knowledge"]
 );
 assert.deepEqual(
   devHubs.find((h) => h.key === "work")?.tabs.map((t) => t.section),
@@ -34,10 +34,11 @@ const nonDevHubs = visibleHubs("non-developer", presetFeaturesForMode("non-devel
 assert.deepEqual(
   nonDevHubs.map((h) => ({ key: h.key, label: h.label, count: h.tabs.length })),
   [
-    { key: "overview", label: "Overview", count: 1 },
     { key: "work", label: "Tickets", count: 1 },
+    { key: "overview", label: "Today", count: 1 },
     { key: "studio", label: "Studio", count: 2 },
     { key: "toolbox", label: "Utilities", count: 1 },
+    { key: "knowledge", label: "Knowledge", count: 1 },
   ]
 );
 
@@ -45,6 +46,7 @@ assert.deepEqual(
 const minimalFeatures = {
   ...presetFeaturesForMode("developer"),
   prs: false,
+  knowledge: false,
   prototypes: false,
   design: false,
   runtime: false,
@@ -55,15 +57,16 @@ const minimalHubs = visibleHubs("developer", minimalFeatures);
 assert.deepEqual(
   minimalHubs.map((h) => ({ key: h.key, label: h.label })),
   [
-    { key: "overview", label: "Overview" },
-    { key: "work", label: "Tickets" },
     { key: "agents", label: "Agents" },
+    { key: "work", label: "Tickets" },
+    { key: "overview", label: "Today" },
   ]
 );
 
 // hubForSection resolves every leaf section and returns null for terminal / settings.
 assert.equal(hubForSection("tickets"), "work");
 assert.equal(hubForSection("git"), "work");
+assert.equal(hubForSection("knowledge"), "knowledge");
 assert.equal(hubForSection("agents"), "agents");
 assert.equal(hubForSection("bots"), "agents");
 assert.equal(hubForSection("memory"), "agents");
@@ -81,5 +84,9 @@ assert.ok(agentsHub);
 assert.equal(resolveHubTarget(agentsHub, {}), "agents");
 assert.equal(resolveHubTarget(agentsHub, { agents: "bots" }), "bots");
 assert.equal(resolveHubTarget(agentsHub, { agents: "tickets" }), "agents");
+
+// Terminal first: Developer mode opens on the terminals; non-developers (no shell) on Today.
+assert.equal(landingSection("developer"), "terminal");
+assert.equal(landingSection("non-developer"), "overview");
 
 console.log("nav_hubs.check.mjs passed");

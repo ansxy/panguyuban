@@ -47,6 +47,7 @@ Embedded terminals running your login shell (`xterm.js`), pinned in the sidebar 
 - **Clickable links:** open web URLs, `file://` links, and local file or folder paths directly from terminal output.
 - **Files and Changes panels:** browse repository files or inspect uncommitted changes (unified diff) beside your terminals.
 - **Saved layouts:** terminal spaces and pane layouts are restored between launches.
+- **Persistent terminals:** when [tmux](https://github.com/tmux/tmux) is installed, terminals run inside it, so agents keep running if the app quits or crashes and panes reattach on relaunch. Closing a pane ends its session. The mouse wheel scrolls tmux history, dragging selects and copies (macOS), and Shift+drag makes a plain selection. Without tmux, the old behavior applies: layouts are restored and agents are resumed with their resume command.
 - **Shortcuts:** `⌘T` new tab, `⌘D` split right, `⇧⌘D` split down, `⌘W` close focused pane (without closing the window).
 
 ![Spaces](docs/screenshots/spaces.png)

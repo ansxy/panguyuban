@@ -14,6 +14,7 @@ import {
 assert.deepEqual(presetFeaturesForMode("developer"), {
   tickets: true,
   prs: true,
+  knowledge: true,
   agents: true,
   runtime: true,
   meetings: true,
@@ -26,6 +27,7 @@ assert.deepEqual(presetFeaturesForMode("developer"), {
 assert.deepEqual(presetFeaturesForMode("non-developer"), {
   tickets: true,
   prs: false,
+  knowledge: true,
   agents: false,
   runtime: false,
   meetings: true,

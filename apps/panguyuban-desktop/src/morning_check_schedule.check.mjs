@@ -42,4 +42,21 @@ assert.equal(
   false
 );
 
+// A failed run today is not auto-retried (manual Run now still works).
+assert.equal(
+  isMorningCheckDue(
+    { config: { enabled: true, time: "08:00" }, lastResult: null, lastFailedDate: todayKey },
+    morningLate
+  ),
+  false
+);
+// ...but a failure from yesterday does not block today.
+assert.equal(
+  isMorningCheckDue(
+    { config: { enabled: true, time: "08:00" }, lastResult: null, lastFailedDate: "2026-05-09" },
+    morningLate
+  ),
+  true
+);
+
 console.log("morning_check_schedule: ok");

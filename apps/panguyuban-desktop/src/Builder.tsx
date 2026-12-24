@@ -99,7 +99,6 @@ import {
   userSays,
 } from "./builder_flow";
 import { usePersisted } from "./persisted";
-import { FilterTabs } from "./ui";
 
 type Tab = "steps" | "preview" | "prd" | "record";
 
@@ -414,9 +413,29 @@ export function startTeamReview(builder: Builder, projectId: string): void {
   void runTeamReview(builder, projectId, fresh);
 }
 
+/** At this width the conversation gets its own column beside the detail instead of being one of its views. */
+const SPLIT_W = 1200;
+
 export function BuilderView({ builder }: { builder: Builder }) {
   const { project, loaded, loadError } = builder;
   const [creating, setCreating] = useState(false);
+  // One column (the panel, a narrow window): the list or one prototype, never both squeezed side by side.
+  const [drill, setDrill] = useState<"list" | "detail">("detail");
+  // In one column the conversation is one of the prototype's views.
+  const [chat, setChat] = useState(true);
+  // Kept here so an unsent message survives switching prototypes.
+  const [draft, setDraft] = useState("");
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  const [split, setSplit] = useState(false);
+  const projectId = project?.id;
+  // Picking a prototype anywhere (the explorer, Today) opens it.
+  useEffect(() => setDrill("detail"), [projectId]);
+  useEffect(() => {
+    if (!root || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(([e]) => setSplit(e.contentRect.width >= SPLIT_W));
+    ro.observe(root);
+    return () => ro.disconnect();
+  }, [root]);
 
   if (!loaded)
     return (
@@ -427,6 +446,7 @@ export function BuilderView({ builder }: { builder: Builder }) {
 
   if (!project || creating) {
     return (
+      <div className="proto proto--new">
       <NewPrototype
         canCancel={!!project}
         onCancel={() => setCreating(false)}
@@ -437,14 +457,80 @@ export function BuilderView({ builder }: { builder: Builder }) {
           setCreating(false);
         }}
       />
+      </div>
     );
   }
 
   return (
-    <>
-      <SessionPane builder={builder} project={project} onNew={() => setCreating(true)} />
-      <InspectorPane key={project.id} builder={builder} project={project} />
-    </>
+    <div className="proto" ref={setRoot} data-drill={drill} data-split={split || undefined}>
+      <div className="proto-frame">
+        <ProtoList
+          builder={builder}
+          project={project}
+          onNew={() => setCreating(true)}
+          onOpen={(id) => {
+            builder.select(id);
+            setDrill("detail");
+          }}
+        />
+        <InspectorPane
+          key={project.id}
+          builder={builder}
+          project={project}
+          split={split}
+          chat={chat}
+          setChat={setChat}
+          draft={draft}
+          setDraft={setDraft}
+          onBack={() => setDrill("list")}
+        />
+      </div>
+    </div>
+  );
+}
+
+function ProtoList(props: { builder: Builder; project: Project; onNew: () => void; onOpen: (id: string) => void }) {
+  const { builder, project } = props;
+  return (
+    <section className="pane pane--list proto-list" aria-label="Prototypes">
+      <div className="proto-bar">
+        <h1 className="proto-bar-title">
+          Prototypes <span className="measured">{builder.projects.length}</span>
+        </h1>
+        <button type="button" className="btn proto-btn" onClick={props.onNew}>
+          New
+        </button>
+      </div>
+      <ul className="proto-rows" aria-label="Prototypes">
+        {builder.projects.map((p) => {
+          const current = p.id === project.id;
+          const stages = stagesFor(p);
+          const at = stageIndex(p);
+          return (
+            <li key={p.id}>
+              <button
+                type="button"
+                className="proto-row"
+                data-selected={current || undefined}
+                aria-current={current || undefined}
+                onClick={() => props.onOpen(p.id)}
+              >
+                <span className="proto-row-top">
+                  <span className="proto-row-name">{p.name}</span>
+                  <span className="proto-row-stage">{p.stage === "done" ? "Handed over" : stages[at]?.label}</span>
+                </span>
+                <span className="proto-row-sub">For {p.client}</span>
+                <span
+                  className="proto-row-meter"
+                  aria-hidden="true"
+                  style={{ "--at": Math.min(at + 1, stages.length), "--steps": stages.length } as CSSProperties}
+                />
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
@@ -631,7 +717,7 @@ function NewPrototype(props: {
                     {a.harness === "antigravity" ? " (untested)" : ""}
                   </option>
                 ))}
-                <option value="">Scripted stand-in (no agent)</option>
+                <option value="">Quick mock-up (no AI agent)</option>
               </select>
               {agentId && (
                 <>
@@ -644,6 +730,7 @@ function NewPrototype(props: {
                 {props.liveAgents.length
                   ? "A real agent asks the questions and writes the PRD. It cannot run commands or touch your files."
                   : "No agent was found on this machine, so the interview uses scripted questions."}
+                {!agentId && " Quick mock-up: a canned prototype built from your steps, not written by an AI."}
               </span>
             </label>
           </div>
@@ -673,11 +760,12 @@ function StageRail({ project }: { project: Project }) {
       {stages.map((s, i) => (
         <li
           key={s.key}
+          title={`${i + 1}. ${s.label}`}
           data-step={i < at ? "past" : i === at ? "current" : "later"}
           aria-current={i === at ? "step" : undefined}
         >
           <span className="measured">{i + 1}</span>
-          <span>{s.label}</span>
+          <span className="ticket-track-label">{s.label}</span>
         </li>
       ))}
     </ol>
@@ -705,20 +793,26 @@ function inputPlaceholder(p: Project): string {
   return "Leave a note for engineering";
 }
 
-function SessionPane(props: { builder: Builder; project: Project; onNew: () => void }) {
-  const { builder, project } = props;
-  const [draft, setDraft] = useState("");
-  // Deleting cannot be undone in the app, so it takes a second click.
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const endRef = useRef<HTMLDivElement>(null);
+/** The interview and change requests. Always mounted (hidden when another view is shown) so agent turns keep running. */
+function Conversation(props: {
+  builder: Builder;
+  project: Project;
+  draft: string;
+  setDraft: (text: string) => void;
+  hidden: boolean;
+}) {
+  const { builder, project, draft, setDraft } = props;
+  const logRef = useRef<HTMLDivElement>(null);
   const agentTask = useAgentTurn(builder, project);
   const agentBusy = agentTask !== null;
   const blockedReason = inputHint(project, agentBusy);
   const interviewer = agentById(project.interviewAgent);
 
+  // Scrolls the log itself, not the panel around it; again when the view is shown.
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: "end" });
-  }, [project.id, project.messages.length, agentBusy, project.agentError]);
+    const log = logRef.current;
+    if (log) log.scrollTop = log.scrollHeight;
+  }, [project.id, project.messages.length, agentBusy, project.agentError, props.hidden]);
 
   function send() {
     if (!draft.trim() || blockedReason) return;
@@ -727,64 +821,14 @@ function SessionPane(props: { builder: Builder; project: Project; onNew: () => v
   }
 
   return (
-    <section className="pane pane--list builder-session" aria-label="Session">
-      <div className="pane-header">
-        <h1>Prototypes</h1>
-        <div className="action-group">
-          {confirmDelete ? (
-            <>
-              <button type="button" className="btn btn--danger" onClick={() => builder.remove(project.id)}>
-                Delete {project.name}
-              </button>
-              <button type="button" className="btn" onClick={() => setConfirmDelete(false)}>
-                Cancel
-              </button>
-            </>
-          ) : (
-            <>
-              <button type="button" className="btn" onClick={() => setConfirmDelete(true)}>
-                Delete
-              </button>
-              <button type="button" className="btn" onClick={props.onNew}>
-                New
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-
-      <ul className="builder-projects" aria-label="Prototypes">
-        {builder.projects.map((p) => {
-          const current = p.id === project.id;
-          return (
-            <li key={p.id}>
-              <button
-                type="button"
-                className="ticket-row"
-                data-selected={current || undefined}
-                aria-current={current || undefined}
-                onClick={() => builder.select(p.id)}
-              >
-                <span className="ticket-row-top">
-                  <span className="agents-name">{p.name}</span>
-                  <span className="builder-project-stage">
-                    {p.stage === "done" ? "Handed over" : stagesFor(p)[stageIndex(p)]?.label}
-                  </span>
-                </span>
-                <span className="ticket-row-title">For {p.client}</span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-
+    <section className="proto-chat" aria-label="Conversation" hidden={props.hidden}>
       <p className="builder-standin" role="note">
         {interviewer
           ? `Interview and prototype by ${interviewer.label}. Building the real app here is still simulated.`
           : "Stand-in agent: scripted replies, no code is generated yet."}
       </p>
 
-      <div className="chat-log" role="log" aria-live="polite">
+      <div className="chat-log" role="log" aria-live="polite" ref={logRef}>
         {project.messages.map((m, i) => (
           <div key={i} className="chat-msg" data-from={m.from}>
             {/* Notes are events in the log, not a speaker: no name on them. */}
@@ -808,16 +852,16 @@ function SessionPane(props: { builder: Builder; project: Project; onNew: () => v
               The agent could not {failedTask(project)}: {project.agentError}
             </p>
             <div className="action-group">
-              <button type="button" className="btn" onClick={() => builder.update(retryAgent)}>
+              <button type="button" className="btn proto-btn" onClick={() => builder.update(retryAgent)}>
                 Try again
               </button>
               {project.stage === "plan" && (
-                <button type="button" className="btn" onClick={() => builder.update(planWithRules)}>
+                <button type="button" className="btn proto-btn" onClick={() => builder.update(planWithRules)}>
                   Continue without the agent’s plan
                 </button>
               )}
               {project.stage === "prototype" && project.designHtml && (
-                <button type="button" className="btn" onClick={() => builder.update(keepDesign)}>
+                <button type="button" className="btn proto-btn" onClick={() => builder.update(keepDesign)}>
                   Keep the prototype as it is
                 </button>
               )}
@@ -826,18 +870,17 @@ function SessionPane(props: { builder: Builder; project: Project; onNew: () => v
         )}
         {project.pendingChange && (
           <div className="chat-choice" role="group" aria-label="Kind of change">
-            <button type="button" className="btn" onClick={() => builder.update((p) => resolveChange(p, "tweak"))}>
+            <button type="button" className="btn proto-btn" onClick={() => builder.update((p) => resolveChange(p, "tweak"))}>
               Small fix
             </button>
-            <button type="button" className="btn" onClick={() => builder.update((p) => resolveChange(p, "new"))}>
+            <button type="button" className="btn proto-btn" onClick={() => builder.update((p) => resolveChange(p, "new"))}>
               Something new
             </button>
-            <button type="button" className="btn" onClick={() => builder.update((p) => resolveChange(p, "later"))}>
+            <button type="button" className="btn proto-btn" onClick={() => builder.update((p) => resolveChange(p, "later"))}>
               Save for later
             </button>
           </div>
         )}
-        <div ref={endRef} />
       </div>
 
       <form
@@ -848,27 +891,27 @@ function SessionPane(props: { builder: Builder; project: Project; onNew: () => v
         }}
       >
         <div className="chat-composer">
-        <textarea
-          className="chat-box"
-          rows={2}
-          value={draft}
-          disabled={!!blockedReason}
-          placeholder={blockedReason ?? inputPlaceholder(project)}
-          aria-label="Message"
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-              e.preventDefault();
-              send();
-            }
-          }}
-        />
-        <div className="chat-composer-foot">
-          <span className="chat-composer-hint">⌘ Enter to send</span>
-          <button type="submit" className="btn btn--primary" disabled={!!blockedReason || !draft.trim()}>
-            Send
-          </button>
-        </div>
+          <textarea
+            className="chat-box"
+            rows={2}
+            value={draft}
+            disabled={!!blockedReason}
+            placeholder={blockedReason ?? inputPlaceholder(project)}
+            aria-label="Message"
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                send();
+              }
+            }}
+          />
+          <div className="chat-composer-foot">
+            <span className="chat-composer-hint">⌘ Enter to send</span>
+            <button type="submit" className="btn btn--primary proto-btn" disabled={!!blockedReason || !draft.trim()}>
+              Send
+            </button>
+          </div>
         </div>
       </form>
     </section>
@@ -984,18 +1027,44 @@ function runStoryBuild(builder: Builder, p: Project, agent: AgentDef, storyId: s
     .catch((err) => builder.updateById(id, (q) => storyBuildFailed(q, String(err), runId)));
 }
 
-function InspectorPane({ builder, project }: { builder: Builder; project: Project }) {
+function InspectorPane(props: {
+  builder: Builder;
+  project: Project;
+  split: boolean;
+  chat: boolean;
+  setChat: (on: boolean) => void;
+  draft: string;
+  setDraft: (text: string) => void;
+  onBack: () => void;
+}) {
+  const { builder, project, split } = props;
   const [tab, setTab] = useState<Tab>("steps");
+  // Deleting cannot be undone in the app, so it takes a second click.
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const more = useRef<HTMLDetailsElement>(null);
+  // Beside the conversation (split) every view is the detail; in one column the conversation is one of them.
+  const showChat = split || props.chat;
+  const showTab = split || !props.chat;
+  function show(next: Tab) {
+    setTab(next);
+    props.setChat(false);
+  }
+  function fromMenu(run: () => void) {
+    if (more.current) more.current.open = false;
+    run();
+  }
 
   // A new or revised design is the thing to look at, so bring it forward.
   const hadDesign = useRef(project.designHtml);
   useEffect(() => {
-    if (project.designHtml && project.designHtml !== hadDesign.current && project.stage === "prototype") setTab("preview");
+    if (project.designHtml && project.designHtml !== hadDesign.current && project.stage === "prototype") show("preview");
     hadDesign.current = project.designHtml;
   }, [project.designHtml, project.stage]);
   const [setupAt, setSetupAt] = useState(0);
   const action = primaryAction(project);
   const confirmedCount = project.stories.filter((s) => s.status === "confirmed").length;
+  const stages = stagesFor(project);
+  const at = stageIndex(project);
 
   // Set up runs by itself once started; the gate to Build is the checks passing.
   useEffect(() => {
@@ -1011,104 +1080,174 @@ function InspectorPane({ builder, project }: { builder: Builder; project: Projec
     return () => clearTimeout(timer);
   }, [project.stage, setupAt]);
 
-  return (
-    <section className="pane pane--detail ticket-detail builder-inspector" aria-label="Prototype">
-      {/* One quiet line of text: who it is for and what it runs on. No boxes. */}
-      <div className="ticket-head builder-head">
-        <span>For {project.client}</span>
-        <div className="builder-head-tools">
-          {project.building ? (
-            <span role="status" data-ok={project.checksPassing || undefined}>
-              Standards {project.checksPassing ? "passing" : "not run yet"}
-            </span>
-          ) : (
-            <span role="status">Made-up data only</span>
-          )}
-        </div>
-      </div>
-      <h2 className="ticket-title">{project.name}</h2>
+  const views: { value: Tab; label: string; count: number }[] = [
+    { value: "steps", label: "Steps", count: project.stories.length },
+    { value: "preview", label: "Preview", count: confirmedCount },
+    { value: "prd", label: "PRD", count: project.openQuestions.length },
+    { value: "record", label: "Record", count: project.log.length },
+  ];
 
-      <div className="builder-gates">
-        <StageRail project={project} />
-        <div className="builder-primary">
-          {action && (
+  return (
+    <section className="pane pane--detail proto-detail" aria-label="Prototype">
+      <button type="button" className="proto-back" onClick={props.onBack}>
+        <span aria-hidden="true">‹</span> Prototypes
+      </button>
+
+      <header className="proto-head">
+        <div className="proto-head-text">
+          <h2 className="proto-name" title={project.name}>
+            {project.name}
+          </h2>
+          <p className="proto-sub">
+            <span className="proto-client">For {project.client}</span>
+            {project.building ? (
+              <span role="status" className="proto-status" data-ok={project.checksPassing || undefined}>
+                Standards {project.checksPassing ? "passing" : "not run yet"}
+              </span>
+            ) : (
+              <span role="status" className="proto-status">
+                Made-up data only
+              </span>
+            )}
+          </p>
+        </div>
+        <div className="proto-head-tools">
+          {canChooseBuild(project) && (
             <button
               type="button"
-              className="btn btn--primary"
-              disabled={!action.run}
+              className="btn proto-btn"
+              title="For engineers: build the real app from the PRD and the prototype, in this same prototype"
               onClick={() => {
-                if (!action.run) return;
-                const next = action.run(project);
-                builder.update(action.run);
-                action.then?.(builder, next);
-                saveApproved(builder, project, next);
-                // The handover goes in the prototype's folder, beside the PRD and the prototype.
-                if (!project.handover && next.handover) {
-                  void builderSavePrd({
-                    projectId: project.id,
-                    projectName: project.name,
-                    content: next.handover,
-                    file: "handover.md",
-                  }).catch(() => undefined);
-                }
+                builder.update(chooseBuild);
+                show("steps");
               }}
             >
-              {action.label}
+              Build it here
             </button>
           )}
-          {action?.blocked && <span className="field-help">{action.blocked}</span>}
-          {project.stage === "done" && <span className="chip chip--ok">Handed over</span>}
+          {canUndo(project) && (
+            <button type="button" className="btn btn--quiet proto-btn" onClick={() => builder.update(undoLastStep)}>
+              Undo last step
+            </button>
+          )}
+          <details
+            className="proto-more"
+            ref={more}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && more.current?.open) {
+                more.current.open = false;
+                more.current.querySelector("summary")?.focus();
+              }
+            }}
+          >
+            <summary className="btn btn--quiet proto-btn" aria-label="More actions" title="More actions">
+              <span aria-hidden="true">⋯</span>
+            </summary>
+            <div className="proto-menu">
+              {project.stage !== "done" && (
+                <button type="button" onClick={() => fromMenu(() => builder.update(askEngineer))}>
+                  Ask an engineer
+                </button>
+              )}
+              <button type="button" data-danger onClick={() => fromMenu(() => setConfirmDelete(true))}>
+                Delete prototype…
+              </button>
+            </div>
+          </details>
         </div>
+      </header>
+
+      {confirmDelete && (
+        <div className="proto-confirm" role="alert">
+          <span>Delete {project.name} and its PRD and prototype?</span>
+          <div className="action-group">
+            <button type="button" className="btn btn--danger proto-btn" onClick={() => builder.remove(project.id)}>
+              Delete
+            </button>
+            <button type="button" className="btn proto-btn" onClick={() => setConfirmDelete(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="proto-gates">
+        <p className="proto-step-now">
+          {project.stage === "done" ? (
+            `All ${stages.length} steps done`
+          ) : (
+            <>
+              <span className="measured">
+                Step {at + 1} of {stages.length}
+              </span>{" "}
+              · <strong>{stages[at]?.label}</strong>
+            </>
+          )}
+        </p>
+        <StageRail project={project} />
+        {action && (
+          <button
+            type="button"
+            className="btn btn--primary proto-go"
+            disabled={!action.run}
+            onClick={() => {
+              if (!action.run) return;
+              const next = action.run(project);
+              builder.update(action.run);
+              action.then?.(builder, next);
+              saveApproved(builder, project, next);
+              // The handover goes in the prototype's folder, beside the PRD and the prototype.
+              if (!project.handover && next.handover) {
+                void builderSavePrd({
+                  projectId: project.id,
+                  projectName: project.name,
+                  content: next.handover,
+                  file: "handover.md",
+                }).catch(() => undefined);
+              }
+            }}
+          >
+            {action.label}
+          </button>
+        )}
+        {action?.blocked && <span className="proto-why">{action.blocked}</span>}
+        {project.stage === "done" && <span className="chip chip--ok proto-go">Handed over</span>}
       </div>
 
-      <FilterTabs
-        label="Inspector"
-        value={tab}
-        onChange={setTab}
-        options={[
-          { value: "steps", label: "Steps", count: project.stories.length },
-          { value: "preview", label: "Preview", count: confirmedCount },
-          { value: "prd", label: "PRD", count: project.openQuestions.length },
-          { value: "record", label: "Record", count: project.log.length },
-        ]}
+      <div className="proto-seg" role="group" aria-label="View">
+        {!split && (
+          <button type="button" className="proto-seg-btn" aria-pressed={props.chat} onClick={() => props.setChat(true)}>
+            Conversation
+          </button>
+        )}
+        {views.map((v) => (
+          <button
+            key={v.value}
+            type="button"
+            className="proto-seg-btn"
+            aria-pressed={showTab && tab === v.value}
+            onClick={() => show(v.value)}
+          >
+            {v.label}
+            {v.count > 0 && <span className="measured">{v.count}</span>}
+          </button>
+        ))}
+      </div>
+
+      <Conversation
+        builder={builder}
+        project={project}
+        draft={props.draft}
+        setDraft={props.setDraft}
+        hidden={!showChat}
       />
 
-      <div className="builder-body">
+      <div className="builder-body" hidden={!showTab}>
         {tab === "steps" && <StepsTab builder={builder} project={project} setupAt={setupAt} />}
         {tab === "preview" && <PreviewTab project={project} />}
         {tab === "prd" && <PrdTab builder={builder} project={project} />}
         {tab === "record" && <RecordTab project={project} />}
       </div>
-
-      {(canChooseBuild(project) || canUndo(project) || project.stage !== "done") && (
-        <div className="action-bar builder-actions">
-          <div className="action-group">
-            {canChooseBuild(project) && (
-              <button
-                type="button"
-                className="btn"
-                title="For engineers: build the real app from the PRD and the prototype, in this same prototype"
-                onClick={() => {
-                  builder.update(chooseBuild);
-                  setTab("steps");
-                }}
-              >
-                Build it here
-              </button>
-            )}
-            {canUndo(project) && (
-              <button type="button" className="btn" onClick={() => builder.update(undoLastStep)}>
-                Undo last step
-              </button>
-            )}
-            {project.stage !== "done" && (
-              <button type="button" className="btn" onClick={() => builder.update(askEngineer)}>
-                Ask an engineer
-              </button>
-            )}
-          </div>
-        </div>
-      )}
     </section>
   );
 }
@@ -1270,9 +1409,9 @@ function StoryRow(props: {
     <li className="story-item" data-current={props.isCurrent || undefined}>
       <div className="record-top">
         <span className="measured-ink">{story.id}</span>
+        <span className="record-title">{story.title}</span>
         <span className={`chip ${tone}`}>{label}</span>
       </div>
-      <span className="record-title">{story.title}</span>
 
       {project.building && (
       <div className="story-agent">
