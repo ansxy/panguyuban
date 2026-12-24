@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from "react";
+import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
 import {
   approvePr,
   DashboardPayload,
@@ -482,8 +482,9 @@ export function App(): React.JSX.Element {
       }
     }
     // Not running in one of our panes: open it in Agents instead.
-    if (id) {
-      agents.setSelectedId(id);
+    const target = id ?? agents.sessions.find((s) => s.status === "waiting")?.session_id;
+    if (target) {
+      agents.setSelectedId(target);
       handleMenuSelect("agents");
     }
   }
@@ -505,13 +506,32 @@ export function App(): React.JSX.Element {
   // ⇧⌘U jump to the agent waiting on you.
   // Other OS: Ctrl+Shift+ the same keys (E splits down), since plain Ctrl+D/W/B belong to the shell.
   // Captured before xterm sees them. Close Window is ⇧⌘W in the app menu, so ⌘W never closes the app.
+  const activeSide = useRef<"dock" | "term">("term");
+  useEffect(() => {
+    const mark = (e: Event) => {
+      const el = e.target as HTMLElement | null;
+      if (el?.closest?.(".dock")) activeSide.current = "dock";
+      else if (el?.closest?.(".center")) activeSide.current = "term";
+    };
+    window.addEventListener("pointerdown", mark, true);
+    window.addEventListener("focusin", mark, true);
+    return () => {
+      window.removeEventListener("pointerdown", mark, true);
+      window.removeEventListener("focusin", mark, true);
+    };
+  }, []);
   useEffect(() => {
     const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
     function onKey(e: KeyboardEvent): void {
       if (e.altKey || (isMac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || !e.shiftKey || e.metaKey)) return;
       const key = e.key.toLowerCase();
-      // Focus decides which side a close/split means when a hub is docked beside the terminals.
-      const inDock = Boolean((e.target as HTMLElement | null)?.closest?.(".dock"));
+      // Holding a shortcut must not open/close terminals or flicker panels over and over.
+      if (e.repeat) {
+        if ("tdewjbu".includes(key) || e.code === "Backslash") e.preventDefault();
+        return;
+      }
+      // With a hub docked, close/split mean the side last clicked or focused; a keydown's target is often <body>.
+      const inDock = docked && activeSide.current === "dock";
       if (key === "t" && isDev) {
         e.preventDefault();
         openTerminalTab();
@@ -522,7 +542,7 @@ export function App(): React.JSX.Element {
         // ponytail: swallowed on purpose even when nothing closes, so ⌘W never takes the window down.
         e.preventDefault();
         if (section === "requests" && requests.currentTab && (inDock || !termVisible)) requests.closeTab(requests.currentTab.id);
-        else if (termVisible) spaces.closeFocused();
+        else if (termVisible && !inDock) spaces.closeFocused();
       } else if (key === "j" && isDev) {
         e.preventDefault();
         setSection(docked ? "terminal" : lastDocked);
@@ -2050,6 +2070,11 @@ export function App(): React.JSX.Element {
     </>
   );
 
+  // What the window can give the docked hub: activity bar 48, explorer, terminals' 240 minimum.
+  // ponytail: read at render, no resize listener; the CSS flex-shrink covers a window shrinking in between.
+  const dockMaxW = Math.max(280, Math.min(1200, window.innerWidth - 48 - (layout.sidebarCollapsed ? 0 : layout.sidebarWidth) - 240));
+  const dockW = Math.min(wb.dockWidth, dockMaxW);
+
   return (
     <>
     {rerunOnboarding && (
@@ -2071,7 +2096,7 @@ export function App(): React.JSX.Element {
         {
           "--sidebar-w": `${layout.sidebarWidth}px`,
           "--list-w": `${layout.listWidth}px`,
-          "--dock-w": `${wb.dockWidth}px`,
+          "--dock-w": `${dockW}px`,
         } as React.CSSProperties
       }
     >
@@ -2264,9 +2289,9 @@ export function App(): React.JSX.Element {
                 leftEdge
                 label="Resize panel"
                 controls="dock"
-                value={wb.dockWidth}
-                min={360}
-                max={1200}
+                value={dockW}
+                min={Math.min(360, dockMaxW)}
+                max={dockMaxW}
                 defaultValue={DEFAULT_WORKBENCH.dockWidth}
                 onChange={(dockWidth) => setWb({ dockWidth })}
               />

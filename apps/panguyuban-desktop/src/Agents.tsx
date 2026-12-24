@@ -934,7 +934,7 @@ export function LimitsPanel({ agents }: { agents: AgentsState }) {
         // One row per model group when the harness reports several (Antigravity), else the harness itself.
         const rows = groups.length > 1
           ? groups.map((g) => ({ name: g.name, five: g.five_hour, week: g.week }))
-          : [{ name: "", five: report.quota?.five_hour ?? null, week: report.quota?.week ?? null }];
+          : [{ name: "", ...headlineQuota(report.quota) }];
         return (
           <div key={report.harness} className="limits-harness">
             <h3 className="limits-title">
