@@ -12,6 +12,35 @@ use crate::terminal::expand_home;
 const MAX_NEW_FILES: usize = 50;
 /// Files bigger than this are not previewed.
 const MAX_PREVIEW_BYTES: u64 = 512 * 1024;
+/// Limits for project knowledge base markdown indexing.
+const MAX_KNOWLEDGE_DEPTH: usize = 5;
+const MAX_KNOWLEDGE_DOCS: usize = 250;
+const SKIP_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".next",
+    ".nuxt",
+    ".turbo",
+    ".venv",
+    "venv",
+    "vendor",
+    "__pycache__",
+    ".cache",
+    "coverage",
+    ".svelte-kit",
+    "out",
+];
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct KnowledgeDocEntry {
+    pub rel_path: String,
+    pub name: String,
+    pub size: u64,
+    pub modified_ms: u64,
+}
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct SpaceStatus {
@@ -121,6 +150,96 @@ fn github_repo(url: &str) -> Option<String> {
     (repo.split('/').count() == 2).then(|| repo.to_string())
 }
 
+fn is_markdown_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".mdx")
+}
+
+fn doc_sort_rank(rel_path: &str) -> (u8, String) {
+    let lower = rel_path.to_ascii_lowercase();
+    let rank = match lower.as_str() {
+        "readme.md" | "readme.mdx" => 0,
+        "claude.md" | "agents.md" => 1,
+        "architecture.md" | "contributing.md" | "changelog.md" => 2,
+        _ if lower.starts_with("docs/") => 3,
+        _ if !lower.contains('/') => 4,
+        _ => 5,
+    };
+    (rank, lower)
+}
+
+fn collect_knowledge_docs(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    out: &mut Vec<KnowledgeDocEntry>,
+) {
+    if depth > MAX_KNOWLEDGE_DEPTH || out.len() >= MAX_KNOWLEDGE_DOCS {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        if out.len() >= MAX_KNOWLEDGE_DOCS {
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let full = entry.path();
+        if file_type.is_dir() {
+            if SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            subdirs.push(full);
+        } else if file_type.is_file() && is_markdown_file(&name) {
+            let Ok(rel) = full.strip_prefix(root) else {
+                continue;
+            };
+            let rel_path = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            let meta = std::fs::metadata(&full).ok();
+            let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let modified_ms = meta
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            out.push(KnowledgeDocEntry {
+                rel_path,
+                name,
+                size,
+                modified_ms,
+            });
+        }
+    }
+    subdirs.sort();
+    for sub in subdirs {
+        collect_knowledge_docs(root, &sub, depth + 1, out);
+    }
+}
+
+/// Lists markdown knowledge documents strictly inside `path`, skipping build/vendor dirs.
+pub fn knowledge_docs(path: &str) -> Result<Vec<KnowledgeDocEntry>, String> {
+    let root = expand_home(path);
+    if !root.is_dir() {
+        return Err(format!("Folder not found: {path}"));
+    }
+    let mut docs = Vec::new();
+    collect_knowledge_docs(&root, &root, 0, &mut docs);
+    docs.sort_by_key(|d| doc_sort_rank(&d.rel_path));
+    Ok(docs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,5 +285,26 @@ mod tests {
     fn a_folder_outside_git_has_no_branch() {
         let s = status("/");
         assert_eq!((s.branch, s.ahead, s.behind, s.github_repo), (None, 0, 0, None));
+    }
+
+    #[test]
+    fn knowledge_docs_indexes_markdown_and_skips_build_dirs() {
+        let dir = std::env::temp_dir().join(format!("pan-kb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("docs/guides")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
+        std::fs::create_dir_all(dir.join("target/debug")).unwrap();
+        std::fs::write(dir.join("README.md"), "# Root").unwrap();
+        std::fs::write(dir.join("CLAUDE.md"), "# Claude").unwrap();
+        std::fs::write(dir.join("notes.txt"), "not markdown").unwrap();
+        std::fs::write(dir.join("docs/guides/setup.md"), "# Setup").unwrap();
+        std::fs::write(dir.join("node_modules/pkg/README.md"), "# Ignore").unwrap();
+        std::fs::write(dir.join("target/debug/out.md"), "# Ignore").unwrap();
+
+        let docs = knowledge_docs(dir.to_str().unwrap()).unwrap();
+        let rels: Vec<_> = docs.iter().map(|d| d.rel_path.as_str()).collect();
+        assert_eq!(rels, ["README.md", "CLAUDE.md", "docs/guides/setup.md"]);
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

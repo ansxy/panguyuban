@@ -6,6 +6,7 @@ export type SectionKey =
   | "overview"
   | "tickets"
   | "git"
+  | "knowledge"
   | "agents"
   | "bots"
   | "runtime"
@@ -17,7 +18,7 @@ export type SectionKey =
   | "terminal"
   | "settings";
 
-export type HubKey = "overview" | "work" | "agents" | "studio" | "toolbox";
+export type HubKey = "overview" | "work" | "knowledge" | "agents" | "studio" | "toolbox";
 
 export type HubTabDef = {
   section: SectionKey;
@@ -56,6 +57,12 @@ export const NAV_HUBS: HubDef[] = [
       { section: "tickets", label: "Tickets", icon: "ticket", feature: "tickets" },
       { section: "git", label: "Pull requests", icon: "pr", feature: "prs", devOnly: true },
     ],
+  },
+  {
+    key: "knowledge",
+    label: "Knowledge base",
+    icon: "knowledge",
+    tabs: [{ section: "knowledge", label: "Knowledge base", icon: "knowledge", feature: "knowledge" }],
   },
   {
     key: "agents",

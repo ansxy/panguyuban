@@ -83,6 +83,25 @@ export function TerminalView(props: {
 
     let opened: number | null = null;
     let disposed = false;
+    let resolvePendingWrite: (() => void) | null = null;
+
+    const writeChunk = (data: Uint8Array) =>
+      new Promise<void>((resolve) => {
+        if (disposed) return resolve();
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          if (resolvePendingWrite === done) resolvePendingWrite = null;
+          resolve();
+        };
+        resolvePendingWrite = done;
+        try {
+          term.write(data, done);
+        } catch {
+          done();
+        }
+      });
 
     (async () => {
       try {
@@ -98,10 +117,21 @@ export function TerminalView(props: {
         termWrite(opened, props.run + "\r");
       }
       for (;;) {
-        const chunk = await termRead(opened).catch(() => new ArrayBuffer(0));
+        let chunk: ArrayBuffer;
+        try {
+          chunk = await termRead(opened);
+        } catch (err) {
+          if (disposed) return;
+          const msg = String(err);
+          if (msg.includes("terminal is closed")) break;
+          await writeChunk(new TextEncoder().encode(`\r\n\x1b[33m[terminal read error: ${msg}]\x1b[0m\r\n`));
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
         if (disposed) return;
         if (chunk.byteLength === 0) break;
-        term.write(new Uint8Array(chunk));
+        await writeChunk(new Uint8Array(chunk));
+        if (disposed) return;
       }
       termClose(opened);
       onCloseRef.current();
@@ -121,6 +151,7 @@ export function TerminalView(props: {
 
     return () => {
       disposed = true;
+      resolvePendingWrite?.();
       window.removeEventListener("panguyuban:theme", onTheme);
       observer.disconnect();
       input.dispose();

@@ -9,13 +9,20 @@ use std::sync::{Arc, Mutex};
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tokio::sync::mpsc::{channel, Receiver};
+
+/// Read buffer per syscall from the PTY master.
+const PTY_READ_BUF_BYTES: usize = 8192;
+/// Max queued chunks per terminal (~256 KB) before applying backpressure to the PTY.
+const PTY_QUEUE_CHUNKS: usize = 32;
+/// Max bytes returned by a single `term_read` IPC call (keeps WKWebView buffers small).
+const MAX_READ_BATCH_BYTES: usize = 64 * 1024;
 
 struct Session {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
-    output: Arc<tokio::sync::Mutex<UnboundedReceiver<Vec<u8>>>>,
+    output: Arc<tokio::sync::Mutex<Receiver<Vec<u8>>>>,
 }
 
 #[derive(Default)]
@@ -68,12 +75,12 @@ impl Terminals {
 
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-        let (tx, rx) = unbounded_channel();
-        // Ends when the shell exits; dropping tx makes the next `read` report it closed.
+        let (tx, rx) = channel(PTY_QUEUE_CHUNKS);
+        // Ends when the shell exits or the receiver is dropped; bounded channel applies backpressure.
         std::thread::spawn(move || {
-            let mut buf = [0u8; 8192];
+            let mut buf = [0u8; PTY_READ_BUF_BYTES];
             while let Ok(n) = reader.read(&mut buf) {
-                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                if n == 0 || tx.blocking_send(buf[..n].to_vec()).is_err() {
                     break;
                 }
             }
@@ -82,7 +89,7 @@ impl Terminals {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let session = Session {
             master: pair.master,
-            writer,
+            writer: Arc::new(Mutex::new(writer)),
             child,
             output: Arc::new(tokio::sync::Mutex::new(rx)),
         };
@@ -90,7 +97,7 @@ impl Terminals {
         Ok(id)
     }
 
-    /// Waits for the next output, batching whatever else is already queued.
+    /// Waits for the next output, batching up to `MAX_READ_BATCH_BYTES` so IPC responses stay bounded.
     /// `None` once the shell has exited.
     pub async fn read(&self, id: u32) -> Result<Option<Vec<u8>>, String> {
         let output = self
@@ -102,16 +109,25 @@ impl Terminals {
             .ok_or("terminal is closed")?;
         let mut rx = output.lock().await;
         let Some(mut out) = rx.recv().await else { return Ok(None) };
-        while let Ok(more) = rx.try_recv() {
-            out.extend(more);
+        while out.len() + PTY_READ_BUF_BYTES <= MAX_READ_BATCH_BYTES {
+            match rx.try_recv() {
+                Ok(more) => out.extend(more),
+                Err(_) => break,
+            }
         }
         Ok(Some(out))
     }
 
     pub fn write(&self, id: u32, data: &str) -> Result<(), String> {
-        let mut sessions = self.sessions.lock().map_err(|e| e.to_string())?;
-        let session = sessions.get_mut(&id).ok_or("terminal is closed")?;
-        session.writer.write_all(data.as_bytes()).map_err(|e| e.to_string())
+        let writer = self
+            .sessions
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(&id)
+            .map(|s| s.writer.clone())
+            .ok_or("terminal is closed")?;
+        let mut writer = writer.lock().map_err(|e| e.to_string())?;
+        writer.write_all(data.as_bytes()).map_err(|e| e.to_string())
     }
 
     pub fn resize(&self, id: u32, cols: u16, rows: u16) -> Result<(), String> {
@@ -135,9 +151,17 @@ impl Terminals {
     }
 
     pub fn close(&self, id: u32) {
-        if let Some(mut session) = self.sessions.lock().ok().and_then(|mut s| s.remove(&id)) {
-            let _ = session.child.kill();
-        }
+        let Some(session) = self.sessions.lock().ok().and_then(|mut s| s.remove(&id)) else {
+            return;
+        };
+        let Session { master, writer, mut child, output } = session;
+        let _ = child.kill();
+        drop(writer);
+        drop(master);
+        drop(output);
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
 }
 
@@ -337,5 +361,43 @@ mod tests {
         assert!(info.cwd.ends_with("/tmp"), "cwd was {}", info.cwd);
         terms.close(id);
         terms.close(id);
+    }
+
+    #[tokio::test]
+    async fn bounds_each_read_batch_and_delivers_large_output_intact() {
+        let terms = Terminals::default();
+        let id = terms.open(80, 24, "/").unwrap();
+        // ~512 KB of output, larger than both the queue and single-batch cap.
+        terms
+            .write(id, "stty -onlcr; yes 0123456789abcdef | head -c 524288; exit\n")
+            .unwrap();
+        let mut max_chunk = 0usize;
+        let mut seen = Vec::new();
+        while let Some(chunk) = terms.read(id).await.unwrap() {
+            max_chunk = max_chunk.max(chunk.len());
+            seen.extend_from_slice(&chunk);
+        }
+        assert!(max_chunk > 0, "expected output chunks");
+        assert!(
+            max_chunk <= MAX_READ_BATCH_BYTES,
+            "chunk {max_chunk} exceeded cap {MAX_READ_BATCH_BYTES}"
+        );
+        let text = String::from_utf8_lossy(&seen);
+        let count = text.matches("0123456789abcdef").count();
+        assert!(count >= 30_000, "expected full burst intact, got {count} lines");
+        terms.close(id);
+    }
+
+    #[tokio::test]
+    async fn closing_under_heavy_output_does_not_hang() {
+        let terms = Terminals::default();
+        let id = terms.open(80, 24, "/").unwrap();
+        terms.write(id, "yes 0123456789abcdef\n").unwrap();
+        // Wait until the shell starts emitting so the bounded queue fills up.
+        let chunk = terms.read(id).await.unwrap().unwrap();
+        assert!(!chunk.is_empty());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        terms.close(id);
+        assert!(terms.read(id).await.is_err());
     }
 }

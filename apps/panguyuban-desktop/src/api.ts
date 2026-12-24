@@ -611,6 +611,19 @@ export function folderChanges(path: string): Promise<string[]> {
   return window.__TAURI_INTERNALS__!.invoke<string[]>("folder_changes", { path });
 }
 
+export interface KnowledgeDocEntry {
+  rel_path: string;
+  name: string;
+  size: number;
+  modified_ms: number;
+}
+
+/** Markdown knowledge docs strictly inside a single project folder. */
+export function knowledgeListDocs(path: string): Promise<KnowledgeDocEntry[]> {
+  if (!window.__TAURI_INTERNALS__?.invoke) return Promise.resolve([]);
+  return window.__TAURI_INTERNALS__.invoke<KnowledgeDocEntry[]>("knowledge_list_docs", { path });
+}
+
 export interface HttpRequest {
   request_id?: string;
   method: string;

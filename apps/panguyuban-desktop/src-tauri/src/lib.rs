@@ -874,7 +874,9 @@ fn check_app_data_key(key: &str) -> Result<(), String> {
         | "memory"
         | "handoffs"
         | "providers"
-        | "roster" => Ok(()),
+        | "roster"
+        | "knowledge_notes"
+        | "knowledge_prefs" => Ok(()),
         _ => Err(format!("unknown app data key: {key}")),
     }
 }
@@ -1098,6 +1100,14 @@ async fn folder_changes(path: String) -> Result<Vec<String>, String> {
         .map_err(|e| e.to_string())?
 }
 
+/// Lists markdown docs strictly inside a single project folder for Knowledge Base.
+#[tauri::command]
+async fn knowledge_list_docs(path: String) -> Result<Vec<spaces::KnowledgeDocEntry>, String> {
+    tokio::task::spawn_blocking(move || spaces::knowledge_docs(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn term_close(terms: tauri::State<'_, terminal::Terminals>, id: u32) {
     terms.close(id)
@@ -1279,6 +1289,7 @@ pub fn run() {
             folder_list,
             folder_read_file,
             folder_changes,
+            knowledge_list_docs,
             send_http,
             cancel_http,
             requests_load_workspace,

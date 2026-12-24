@@ -66,6 +66,7 @@ import {
 import { FolderPanel, PanelMode } from "./FolderPanel";
 import { RequestsView, useRequests } from "./Requests";
 import { type HandoffPrefill, MemoryView } from "./Memory";
+import { KnowledgeView } from "./Knowledge";
 import { FolderPicker, OverviewView, useCalendar, useProjectFolders, useTicketFolders, withSiblingFolders } from "./Overview";
 import { foldersForTicket, formatTicketContext } from "./ticket_folders";
 import { THEMES, applyTheme, savedTheme } from "./theme";
@@ -229,6 +230,7 @@ export function App(): React.JSX.Element {
   const sectionFeature: Partial<Record<SectionKey, FeatureKey>> = {
     tickets: "tickets",
     git: "prs",
+    knowledge: "knowledge",
     agents: "agents",
     runtime: "runtime",
     builder: "prototypes",
@@ -621,12 +623,15 @@ export function App(): React.JSX.Element {
     }
   }
 
-  // Like top-bar, list the workspace's projects once settings open.
+  // Like top-bar, list the workspace's projects once settings or knowledge base open.
   useEffect(() => {
-    if (section === "settings" && planeProjects.length === 0) {
+    if (
+      (section === "settings" || (section === "knowledge" && planeWorkspaceSlug.trim())) &&
+      planeProjects.length === 0
+    ) {
       void handleLoadPlaneProjects();
     }
-  }, [section]);
+  }, [section, planeWorkspaceSlug]);
 
   async function handleImportCalendar(file: File | undefined): Promise<void> {
     if (!file) return;
@@ -1693,6 +1698,30 @@ export function App(): React.JSX.Element {
 
           {dataState === "full" && viewSection === "memory" && (
             <MemoryView prefill={handoffPrefill} runIn={spaces.runIn} showTerminal={() => setSection("terminal")} />
+          )}
+
+          {dataState !== "loading" && viewSection === "knowledge" && (
+            <KnowledgeView
+              discoveredFolders={[
+                ...projectFolders,
+                ...Object.values(ticketFolders.map).flat(),
+                ...spaces.list.map(spaces.cwdOf),
+              ]}
+              planeProjects={planeProjects}
+              onOpenInSpaces={
+                isDev
+                  ? (folder) => {
+                      const existing = spaces.list.find((s) => spaces.cwdOf(s) === folder);
+                      if (existing) {
+                        openSpace(existing.id);
+                      } else {
+                        spaces.openAt(folder);
+                        setSection("terminal");
+                      }
+                    }
+                  : undefined
+              }
+            />
           )}
 
           {dataState !== "loading" && viewSection === "tools" && (

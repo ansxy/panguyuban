@@ -2,15 +2,15 @@ import assert from "node:assert/strict";
 import { hubForSection, resolveHubTarget, visibleHubs } from "./nav_hubs.ts";
 import { presetFeaturesForMode } from "./workspace_mode.ts";
 
-// Developer mode with all features on compacts 11 items into 5 hubs.
+// Developer mode with all features on compacts items into 6 hubs.
 const devHubs = visibleHubs("developer", presetFeaturesForMode("developer"));
 assert.deepEqual(
   devHubs.map((h) => h.key),
-  ["overview", "work", "agents", "studio", "toolbox"]
+  ["overview", "work", "knowledge", "agents", "studio", "toolbox"]
 );
 assert.deepEqual(
   devHubs.map((h) => h.label),
-  ["Overview", "Work", "Agents", "Studio", "Toolbox"]
+  ["Overview", "Work", "Knowledge base", "Agents", "Studio", "Toolbox"]
 );
 assert.deepEqual(
   devHubs.find((h) => h.key === "work")?.tabs.map((t) => t.section),
@@ -36,6 +36,7 @@ assert.deepEqual(
   [
     { key: "overview", label: "Overview", count: 1 },
     { key: "work", label: "Tickets", count: 1 },
+    { key: "knowledge", label: "Knowledge base", count: 1 },
     { key: "studio", label: "Studio", count: 2 },
     { key: "toolbox", label: "Utilities", count: 1 },
   ]
@@ -45,6 +46,7 @@ assert.deepEqual(
 const minimalFeatures = {
   ...presetFeaturesForMode("developer"),
   prs: false,
+  knowledge: false,
   prototypes: false,
   design: false,
   runtime: false,
@@ -64,6 +66,7 @@ assert.deepEqual(
 // hubForSection resolves every leaf section and returns null for terminal / settings.
 assert.equal(hubForSection("tickets"), "work");
 assert.equal(hubForSection("git"), "work");
+assert.equal(hubForSection("knowledge"), "knowledge");
 assert.equal(hubForSection("agents"), "agents");
 assert.equal(hubForSection("bots"), "agents");
 assert.equal(hubForSection("memory"), "agents");

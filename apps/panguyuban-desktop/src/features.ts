@@ -9,11 +9,12 @@ import {
   type WorkspaceMode,
 } from "./workspace_mode";
 
-export type FeatureKey = "tickets" | "prs" | "agents" | "runtime" | "meetings" | "prototypes" | "design" | "requests" | "memory" | "tools";
+export type FeatureKey = "tickets" | "prs" | "knowledge" | "agents" | "runtime" | "meetings" | "prototypes" | "design" | "requests" | "memory" | "tools";
 
 export const FEATURES: { key: FeatureKey; label: string; what: string; cost?: string }[] = [
   { key: "tickets", label: "Tickets", what: "Tickets from your tracker in the sidebar and on Overview." },
   { key: "prs", label: "Pull requests", what: "GitHub pull requests, reviews and merges." },
+  { key: "knowledge", label: "Knowledge base", what: "Per-project markdown docs and notes scoped to each work project." },
   {
     key: "agents",
     label: "Agents",

@@ -8,6 +8,7 @@ export const SPACE_VIEW_SECTIONS = new Set<SpaceViewSection>([
   "overview",
   "tickets",
   "git",
+  "knowledge",
   "agents",
   "bots",
   "runtime",
