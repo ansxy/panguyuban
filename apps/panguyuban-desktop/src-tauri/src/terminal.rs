@@ -59,6 +59,18 @@ fn tmux() -> Option<&'static PathBuf> {
     .as_ref()
 }
 
+#[cfg(target_os = "macos")]
+const FALLBACK_LANG: &str = "en_US.UTF-8";
+#[cfg(not(target_os = "macos"))]
+const FALLBACK_LANG: &str = "C.UTF-8";
+
+/// True when the locale the shell would get isn't UTF-8 (GUI launches usually set none),
+/// so shells and tmux need a UTF-8 LANG. Follows the C lookup order: LC_ALL, LC_CTYPE, LANG.
+fn utf8_locale_missing(get: impl Fn(&str) -> Option<String>) -> bool {
+    let set = ["LC_ALL", "LC_CTYPE", "LANG"].iter().find_map(|k| get(k).filter(|v| !v.is_empty()));
+    !set.map(|v| v.to_ascii_uppercase().replace('-', "").contains("UTF8")).unwrap_or(false)
+}
+
 /// Session names end up in tmux args: only `[A-Za-z0-9-]`, 1..=64.
 fn valid_session(name: &str) -> bool {
     (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -184,13 +196,19 @@ impl Terminals {
         let mut attached = false;
         let mut cmd = match (tmux, &session) {
             (Some(tmux), Some(name)) => {
+                // A server that outlived an older app may lack a UTF-8 LANG; new shells inherit the server's.
+                if utf8_locale_missing(|k| std::env::var(k).ok()) {
+                    let _ = tmux_cmd(tmux).args(["set-environment", "-g", "LANG", FALLBACK_LANG]).output();
+                }
                 attached = tmux_cmd(tmux)
                     .args(["has-session", "-t", &format!("={name}")])
                     .output()
                     .map(|o| o.status.success())
                     .unwrap_or(false);
                 let mut c = CommandBuilder::new(tmux);
-                c.args(["-L", TMUX_SOCKET, "-f"]);
+                // -u: apps launched from Finder/Dock get no LANG, and without UTF-8 tmux draws
+                // every non-ASCII glyph (✻ ❯ ● box lines) as `_`.
+                c.args(["-u", "-L", TMUX_SOCKET, "-f"]);
                 c.arg(tmux_conf()?);
                 c.args(["new-session", "-A", "-s", name]);
                 if let Some(d) = &dir {
@@ -210,6 +228,9 @@ impl Terminals {
             }
         };
         cmd.env("TERM", "xterm-256color");
+        if utf8_locale_missing(|k| std::env::var(k).ok()) {
+            cmd.env("LANG", FALLBACK_LANG);
+        }
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
 
@@ -499,6 +520,21 @@ mod tests {
             seen.push_str(&String::from_utf8_lossy(&chunk));
         }
         assert!(seen.contains("pan-42"), "output was: {seen}");
+    }
+
+    #[test]
+    fn needs_a_utf8_lang_only_when_the_locale_is_not_utf8() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+        };
+        assert!(utf8_locale_missing(env(&[])), "GUI launch: nothing set");
+        assert!(utf8_locale_missing(env(&[("LANG", "C")])));
+        assert!(utf8_locale_missing(env(&[("LANG", "")])));
+        assert!(!utf8_locale_missing(env(&[("LANG", "en_US.UTF-8")])));
+        assert!(!utf8_locale_missing(env(&[("LC_CTYPE", "en_US.utf8")])));
+        // LC_ALL wins over LANG, as in libc.
+        assert!(utf8_locale_missing(env(&[("LC_ALL", "C"), ("LANG", "en_US.UTF-8")])));
+        assert!(!utf8_locale_missing(env(&[("LC_ALL", "C.UTF-8"), ("LANG", "C")])));
     }
 
     #[test]
