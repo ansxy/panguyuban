@@ -33,11 +33,12 @@
 .more-actions-menu {
   position: absolute;
   top: calc(100% + 4px);
-  left: 0;
+  right: 0;
   z-index: var(--z-dropdown);
   display: flex;
   flex-direction: column;
   min-width: 210px;
+  max-width: calc(100vw - 24px);
   padding: 4px;
   background: var(--color-paper-3);
   border: var(--rule-hair) solid var(--color-rule-2);

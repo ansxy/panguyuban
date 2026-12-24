@@ -168,8 +168,17 @@ export function MoreActions({ label = "More actions", children }: { label?: stri
     const close = (e: PointerEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) ref.current.open = false;
     };
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !ref.current?.open) return;
+      e.stopPropagation();
+      ref.current.open = false;
+    };
     document.addEventListener("pointerdown", close);
-    return () => document.removeEventListener("pointerdown", close);
+    document.addEventListener("keydown", onEscape, true);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", onEscape, true);
+    };
   }, [open]);
   return (
     <details
