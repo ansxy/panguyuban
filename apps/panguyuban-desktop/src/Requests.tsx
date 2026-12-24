@@ -240,7 +240,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
     draft.examples.find((e) => e.id === selectedExampleId) ?? draft.examples[0] ?? null;
 
   return (
-    <div ref={rootRef} style={{ display: "contents" }}>
+    <div ref={rootRef} className="req-scope" style={{ display: "contents" }}>
       <div className="tabbar req-topbar" role="toolbar" aria-label="Request tabs">
         <button
           type="button"
