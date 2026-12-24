@@ -185,6 +185,9 @@ export function App(): React.JSX.Element {
   const [planeToken, setPlaneToken] = useState<string>("");
   // PR key -> diff lines (or an error line), fetched when a PR is opened.
   const [diffs, setDiffs] = useState<Record<string, string[]>>({});
+  // Failures are kept out of `diffs` so they are never cached; bumping diffTry re-runs the load.
+  const [diffErrors, setDiffErrors] = useState<Record<string, string>>({});
+  const [diffTry, setDiffTry] = useState(0);
   // Capture pre-mount storage flags synchronously before useLayout's mount effect writes panguyuban.layout.
   const [preMountSignals] = useState(() => {
     try {
@@ -365,15 +368,13 @@ export function App(): React.JSX.Element {
 
   const activeTicket =
     filteredTickets.find((t) => t.key === selectedTicketKey) ??
-    filteredTickets[0] ??
-    tickets[0];
+    filteredTickets[0];
   const activeTicketFolders = activeTicket ? foldersForTicket(ticketFolders.map, activeTicket.key) : [];
   const activeTicketBaseFolder = activeTicketFolders[0] ?? "";
 
   const activePr =
     filteredPrs.find((p) => prKey(p) === selectedPrKey) ??
-    filteredPrs[0] ??
-    prs[0];
+    filteredPrs[0];
 
   const activePrKey = activePr ? prKey(activePr) : "";
   const activeDiff = activePr?.diff_preview.length
@@ -383,12 +384,11 @@ export function App(): React.JSX.Element {
   const prVisible = section === "git" || visibleSpaceSections.includes("git");
   useEffect(() => {
     if (!prVisible || !activePr || activeDiff) return;
+    setDiffErrors((e) => (activePrKey in e ? { ...e, [activePrKey]: "" } : e));
     getPrDiff(activePr.repo, activePr.number)
       .then((lines) => setDiffs((d) => ({ ...d, [activePrKey]: lines })))
-      .catch((err) =>
-        setDiffs((d) => ({ ...d, [activePrKey]: [`Could not load diff: ${String(err)}`] }))
-      );
-  }, [prVisible, activePrKey]);
+      .catch((err) => setDiffErrors((e) => ({ ...e, [activePrKey]: String(err) })));
+  }, [prVisible, activePrKey, diffTry]);
 
   const linkedPrForTicket = activeTicket
     ? prs.find((p) => p.linked_ticket_key === activeTicket.key)
@@ -448,20 +448,22 @@ export function App(): React.JSX.Element {
     setSection("terminal");
   }
 
-  // ⌘T new tab, ⌘D split right, ⇧⌘D split down, ⌘W close the focused terminal or active request tab.
+  // Mac: ⌘T new tab, ⌘D split right, ⇧⌘D split down, ⌘W close the focused terminal or active request tab.
+  // Other OS: Ctrl+Shift+T / D / E (split down) / W, since plain Ctrl+D/W belong to the shell.
   // Captured before xterm sees them. Close Window is ⇧⌘W in the app menu, so ⌘W never closes the app.
   useEffect(() => {
+    const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
     function onKey(e: KeyboardEvent): void {
-      if (!e.metaKey || e.altKey || e.ctrlKey) return;
+      if (e.altKey || (isMac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || !e.shiftKey || e.metaKey)) return;
       const key = e.key.toLowerCase();
       if (key === "t" && isDev) {
         e.preventDefault();
         openTerminalTab();
-      } else if (key === "d" && isDev && section === "terminal") {
+      } else if ((key === "d" || (key === "e" && !isMac)) && isDev && section === "terminal") {
         e.preventDefault();
-        spaces.splitFocused(e.shiftKey ? "col" : "row");
-      } else if (key === "w" && !e.shiftKey) {
-        // Outside terminals and requests, ⌘W does nothing rather than close the window.
+        spaces.splitFocused(key === "e" || (isMac && e.shiftKey) ? "col" : "row");
+      } else if (key === "w" && (!isMac || !e.shiftKey)) {
+        // ponytail: swallowed on purpose even when nothing closes, so ⌘W never takes the window down.
         e.preventDefault();
         if (isDev && section === "terminal") spaces.closeFocused();
         else if (section === "requests" && requests.currentTab) requests.closeTab(requests.currentTab.id);
@@ -796,8 +798,8 @@ export function App(): React.JSX.Element {
     if (needed && (!features[needed] || !isFeatureAllowedInMode(needed, mode))) {
       return (
         <main className="main-stage main-stage--single">
-          <section className="pane" aria-live="polite">
-            <div className="state-box">
+          <section className="pane">
+            <div className="state-box" aria-live="polite">
               <h2>{SECTION_META[viewSection].label} is turned off</h2>
               <p className="lead">Enable it in Settings to use it here.</p>
               <button type="button" className="btn btn--primary" onClick={() => handleMenuSelect("settings")}>
@@ -812,8 +814,8 @@ export function App(): React.JSX.Element {
       <>
           {dataState === "loading" && (
             <main className="main-stage main-stage--single">
-              <section className="pane" aria-live="polite">
-                <div className="state-box">
+              <section className="pane">
+                <div className="state-box" aria-live="polite">
                   <h1>{isDev ? "Syncing tickets and pull requests…" : "Loading your workspace…"}</h1>
                   <div className="skeleton-line"></div>
                   <div className="skeleton-line"></div>
@@ -825,9 +827,9 @@ export function App(): React.JSX.Element {
 
           {(dataState === "empty" ||
               (dataState === "full" &&
-                ((viewSection === "tickets" && !activeTicket) || (viewSection === "git" && !activePr)))) && (
+                ((viewSection === "tickets" && tickets.length === 0) || (viewSection === "git" && prs.length === 0)))) && (
             <main className="main-stage main-stage--single">
-              <section className="pane" aria-live="polite">
+              <section className="pane">
                 {(viewSection === "tickets" || viewSection === "git") && (
                   <div className="pane-header">
                     <h1>{viewSection === "git" ? "Pull requests" : "Tickets"}</h1>
@@ -846,7 +848,7 @@ export function App(): React.JSX.Element {
                     </div>
                   </div>
                 )}
-                <div className="state-box">
+                <div className="state-box" aria-live="polite">
                   <h2>{viewSection === "git" ? "No pull requests here" : "No tickets here"}</h2>
                   <p className="lead">
                     Nothing is waiting on you, or it has not synced yet.
@@ -866,8 +868,8 @@ export function App(): React.JSX.Element {
           {dataState === "error" &&
             (viewSection === "tickets" || viewSection === "git" || (isDev && viewSection === "overview")) && (
             <main className="main-stage main-stage--single">
-              <section className="pane" aria-live="polite">
-                <div className="state-box">
+              <section className="pane">
+                <div className="state-box" aria-live="polite">
                   <h1>{isDev ? "Could not sync tickets and pull requests" : "Could not load workspace data"}</h1>
                   <p className="lead">
                     {syncError || "The sync failed."}{" "}
@@ -896,7 +898,7 @@ export function App(): React.JSX.Element {
             </main>
           )}
 
-          {dataState === "full" && viewSection === "tickets" && activeTicket && (
+          {dataState === "full" && viewSection === "tickets" && tickets.length > 0 && (
             <main className="main-stage" data-focus={layout.detailFocused || undefined}>
               <section id="ticket-list" className="pane pane--list" aria-label="Ticket queue">
                 <Splitter
@@ -952,6 +954,13 @@ export function App(): React.JSX.Element {
                     placeholder="Filter by key or title"
                     value={ticketFilter}
                     onChange={(e) => setTicketFilter(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && ticketFilter) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setTicketFilter("");
+                      }
+                    }}
                   />
                 </div>
 
@@ -963,7 +972,7 @@ export function App(): React.JSX.Element {
                     </div>
                     <ul className="ticket-rows">
                       {group.items.map((ticket) => {
-                        const selected = ticket.key === activeTicket.key;
+                        const selected = ticket.key === activeTicket?.key;
                         const priority = ticket.priority?.toLowerCase();
                         return (
                           <li key={ticket.key}>
@@ -991,10 +1000,23 @@ export function App(): React.JSX.Element {
                   </section>
                 ))}
                 {filteredTickets.length === 0 && (
-                  <p className="ticket-empty">No tickets match this filter</p>
+                  <p className="ticket-empty">
+                    No tickets match this filter{" "}
+                    <button type="button" className="btn" onClick={() => setTicketFilter("")}>
+                      Clear filter
+                    </button>
+                  </p>
                 )}
               </section>
 
+              {!activeTicket ? (
+                <section className="pane pane--detail ticket-detail" aria-label="Selected ticket">
+                  <div className="state-box">
+                    <h2>No ticket selected</h2>
+                    <p className="lead">Nothing matches the current filter.</p>
+                  </div>
+                </section>
+              ) : (
               <section
                 className="pane pane--detail ticket-detail"
                 aria-label="Selected ticket"
@@ -1186,10 +1208,11 @@ export function App(): React.JSX.Element {
                 </div>
                 ) : null}
               </section>
+              )}
             </main>
           )}
 
-          {dataState === "full" && viewSection === "git" && activePr && (
+          {dataState === "full" && viewSection === "git" && prs.length > 0 && (
             <main className="main-stage" data-focus={layout.detailFocused || undefined}>
               <section id="pr-list" className="pane pane--list" aria-label="GitHub pull request queue">
                 <Splitter
@@ -1242,6 +1265,13 @@ export function App(): React.JSX.Element {
                     placeholder="Filter by PR number or branch"
                     value={prFilter}
                     onChange={(e) => setPrFilter(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && prFilter) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setPrFilter("");
+                      }
+                    }}
                   />
                 </div>
 
@@ -1253,7 +1283,7 @@ export function App(): React.JSX.Element {
                     </div>
                     <ul className="ticket-rows">
                       {group.items.map((pr) => {
-                        const selected = prKey(pr) === prKey(activePr);
+                        const selected = prKey(pr) === activePrKey;
                         const checksFailing = pr.ci_state !== "Pending" && "Failing" in pr.ci_state;
                         return (
                           <li key={prKey(pr)}>
@@ -1285,10 +1315,23 @@ export function App(): React.JSX.Element {
                   </section>
                 ))}
                 {filteredPrs.length === 0 && (
-                  <p className="ticket-empty">No pull requests match this filter</p>
+                  <p className="ticket-empty">
+                    No pull requests match this filter{" "}
+                    <button type="button" className="btn" onClick={() => setPrFilter("")}>
+                      Clear filter
+                    </button>
+                  </p>
                 )}
               </section>
 
+              {!activePr ? (
+                <section className="pane pane--detail ticket-detail" aria-label="Selected pull request inspector">
+                  <div className="state-box">
+                    <h2>No pull request selected</h2>
+                    <p className="lead">Nothing matches the current filter.</p>
+                  </div>
+                </section>
+              ) : (
               <section
                 className="pane pane--detail ticket-detail"
                 aria-label="Selected pull request inspector"
@@ -1422,7 +1465,14 @@ export function App(): React.JSX.Element {
 
                 <section className="pr-files" aria-label="Files changed">
                   <h3>Files changed</h3>
-                  {!activeDiff ? (
+                  {!activeDiff && diffErrors[activePrKey] ? (
+                    <div className="diff-panel" role="alert">
+                      <div className="diff-line">Could not load diff: {diffErrors[activePrKey]}</div>
+                      <button type="button" className="btn" onClick={() => setDiffTry((n) => n + 1)}>
+                        Retry
+                      </button>
+                    </div>
+                  ) : !activeDiff ? (
                     <div className="diff-panel">
                       <div className="diff-line">Loading diff…</div>
                     </div>
@@ -1435,6 +1485,7 @@ export function App(): React.JSX.Element {
                   )}
                 </section>
               </section>
+              )}
             </main>
           )}
 
@@ -1552,7 +1603,7 @@ export function App(): React.JSX.Element {
           {dataState !== "loading" && viewSection === "design" && (
             <main className="main-stage main-stage--single">
               <Suspense fallback={null}>
-                <DesignView builder={builder} />
+                <DesignView builder={builder} onOpenPrototypes={() => handleMenuSelect("builder")} />
               </Suspense>
             </main>
           )}
@@ -1760,7 +1811,7 @@ export function App(): React.JSX.Element {
         <div className="stage">
           {/* Hub sub-navigation bar for multi-tab hubs (Work, Agents, Studio, Toolbox). */}
           {activeHub && activeHub.tabs.length > 1 && (
-            <div className="tabbar hub-tabbar" role="tablist" aria-label={activeHub.label}>
+            <nav className="tabbar hub-tabbar" aria-label={activeHub.label}>
               {activeHub.tabs.map((tab) => {
                 const current = section === tab.section;
                 const count = tabCount(tab.section);
@@ -1771,8 +1822,7 @@ export function App(): React.JSX.Element {
                   <button
                     key={tab.section}
                     type="button"
-                    role="tab"
-                    aria-selected={current}
+                    aria-current={current ? "page" : undefined}
                     className="hub-tab"
                     data-current={current || undefined}
                     data-draggable={dragSec ? "true" : undefined}
@@ -1806,7 +1856,7 @@ export function App(): React.JSX.Element {
                   </button>
                 );
               })}
-            </div>
+            </nav>
           )}
 
           {/* Terminal tabs only belong to the terminals; other views get the full height. */}
@@ -1884,8 +1934,8 @@ export function App(): React.JSX.Element {
 
             {!spaces.currentTab && (
               <main className="main-stage main-stage--single">
-                <section className="pane" aria-live="polite">
-                  <div className="state-box">
+                <section className="pane">
+                  <div className="state-box" aria-live="polite">
                     <h1>No terminals open</h1>
                     <button type="button" className="btn btn--primary" onClick={openTerminalTab}>
                       Open a terminal (⌘T)
@@ -1905,8 +1955,8 @@ export function App(): React.JSX.Element {
 
           {section === "settings" && dataState === "loading" && (
             <main className="main-stage main-stage--single">
-              <section className="pane" aria-live="polite">
-                <div className="state-box">
+              <section className="pane">
+                <div className="state-box" aria-live="polite">
                   <h1>Loading your workspace…</h1>
                   <div className="skeleton-line"></div>
                 </div>
@@ -1930,11 +1980,10 @@ export function App(): React.JSX.Element {
                       <p>Switch between Developer and Non-Developer views anytime without losing saved data.</p>
                     </div>
                     <div className="settings-body">
-                      <div className="mode-switcher" role="radiogroup" aria-label="Workspace mode">
+                      <div className="mode-switcher" role="group" aria-label="Workspace mode">
                         <button
                           type="button"
-                          role="radio"
-                          aria-checked={mode === "non-developer"}
+                          aria-pressed={mode === "non-developer"}
                           className={mode === "non-developer" ? "btn btn--primary" : "btn"}
                           onClick={() => switchMode("non-developer")}
                         >
@@ -1942,21 +1991,20 @@ export function App(): React.JSX.Element {
                         </button>
                         <button
                           type="button"
-                          role="radio"
-                          aria-checked={mode === "developer"}
+                          aria-pressed={mode === "developer"}
                           className={mode === "developer" ? "btn btn--primary" : "btn"}
                           onClick={() => switchMode("developer")}
                         >
                           Developer
                         </button>
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => setRerunOnboarding(true)}
-                        >
-                          Run setup again
-                        </button>
                       </div>
+                      <button
+                        type="button"
+                        className="btn" style={{ alignSelf: "flex-start" }}
+                        onClick={() => setRerunOnboarding(true)}
+                      >
+                        Run setup again
+                      </button>
                     </div>
                   </section>
 
@@ -1967,20 +2015,25 @@ export function App(): React.JSX.Element {
                     </div>
                     <ul className="settings-body feature-list">
                       {FEATURES.filter((f) => isFeatureAllowedInMode(f.key, mode)).map((f) => (
-                        <li key={f.key} className="feature-row">
+                        <li key={f.key}>
+                         <label className="feature-row">
                           <button
                             type="button"
                             role="switch"
                             className="switch"
                             aria-checked={features[f.key]}
-                            aria-label={f.label}
+                            aria-labelledby={`feat-${f.key}-name`}
+                            aria-describedby={`feat-${f.key}-note`}
                             onClick={() => setFeature(f.key, !features[f.key])}
                           />
                           <div className="feature-text">
-                            <span className="feature-name">{f.label}</span>
-                            <span className="feature-note">{f.what}</span>
-                            {f.cost && <span className="feature-note">{f.cost}</span>}
+                            <span className="feature-name" id={`feat-${f.key}-name`}>{f.label}</span>
+                            <span className="feature-note" id={`feat-${f.key}-note`}>
+                              {f.what}
+                              {f.cost && <><br />{f.cost}</>}
+                            </span>
                           </div>
+                         </label>
                         </li>
                       ))}
                     </ul>
@@ -2245,10 +2298,10 @@ export function App(): React.JSX.Element {
                   {(features.tickets || features.prs || features.meetings) && (
                     <div className="settings-save">
                       <button type="button" className="btn btn--primary" onClick={handleSaveSettings}>
-                        Save connections
+                        Save connection settings
                       </button>
                       <span className="measured" role="status">
-                        {settingsStatus}
+                        {settingsStatus || "Saves Ticket tracker, Pull requests and Meetings."}
                       </span>
                     </div>
                   )}

@@ -14,6 +14,14 @@ img, video { max-width: 100%; height: auto; display: block; }
 svg { display: block; }
 [hidden] { display: none !important; }
 button, input, select, textarea { font: inherit; }
+/* Native controls: one dark-UI look. :where() keeps specificity at 0 so any component class (.input-field, .req-*) still wins. */
+:where(select:not(.excalidraw *), input[type="file"]:not(.excalidraw *), input[type="time"]:not(.excalidraw *), input[type="text"]:not(.excalidraw *), input[type="search"]:not(.excalidraw *), input[type="number"]:not(.excalidraw *), input[type="url"]:not(.excalidraw *), input[type="password"]:not(.excalidraw *), input[type="email"]:not(.excalidraw *), input:not([type]):not(.excalidraw *)) { min-height: 36px; padding: 0 var(--space-sm); background: var(--color-paper-3); color: var(--color-ink); border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-pill); font-size: var(--text-sm); }
+:where(select) { cursor: pointer; }
+:where(select option) { background: var(--color-paper-2); color: var(--color-ink); }
+:where(input[type="file"]) { padding: 3px var(--space-xs); cursor: pointer; }
+:where(input[type="file"])::file-selector-button { margin-right: var(--space-sm); padding: 4px var(--space-sm); background: var(--color-paper-2); color: var(--color-ink); border: var(--rule-hair) solid var(--color-rule-2, var(--color-rule)); border-radius: var(--radius-pill); font: inherit; cursor: pointer; }
+:where(input[type="file"])::file-selector-button:hover { border-color: var(--color-accent); }
+:where(input[type="time"])::-webkit-calendar-picker-indicator { filter: invert(0.8); cursor: pointer; }
 .container { width: 100%; max-width: var(--container); margin-inline: auto; padding-inline: var(--gutter); box-sizing: border-box; }
 .num, .figure, td.num { font-variant-numeric: tabular-nums; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

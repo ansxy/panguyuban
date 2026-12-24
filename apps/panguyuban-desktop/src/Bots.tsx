@@ -47,6 +47,8 @@ export function useBots(enabled: boolean) {
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadingCaps, setLoadingCaps] = useState(false);
+  const [capsFailed, setCapsFailed] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -69,10 +71,11 @@ export function useBots(enabled: boolean) {
 
   async function refreshCaps() {
     setLoadingCaps(true);
+    setCapsFailed(false);
     try {
       setCaps(await botsDiscoverCapabilities());
     } catch {
-      // ignore discovery error; UI shows empty lists
+      setCapsFailed(true);
     } finally {
       setLoadingCaps(false);
     }
@@ -155,6 +158,8 @@ export function useBots(enabled: boolean) {
 
   async function handleDelete() {
     if (!draft) return;
+    setConfirmDeleteId(null);
+    const name = draft.name || "bot";
     try {
       const next = await botsDelete(draft.id);
       setBots(next);
@@ -162,7 +167,7 @@ export function useBots(enabled: boolean) {
       setSelectedId(fallback?.id ?? "");
       setDraft(fallback);
       setDirty(false);
-      setStatusMsg("Deleted");
+      setStatusMsg(`Deleted ${name}`);
       setError(null);
     } catch (err) {
       setError(String(err));
@@ -238,6 +243,9 @@ export function useBots(enabled: boolean) {
     statusMsg,
     error,
     loadingCaps,
+    capsFailed,
+    confirmDeleteId,
+    setConfirmDeleteId,
     expandedRunId,
     setExpandedRunId,
     settingsOpen,
@@ -276,6 +284,9 @@ export function BotsView(props: {
     statusMsg,
     error,
     loadingCaps,
+    capsFailed,
+    confirmDeleteId,
+    setConfirmDeleteId,
     expandedRunId,
     setExpandedRunId,
     settingsOpen,
@@ -385,20 +396,12 @@ export function BotsView(props: {
           <div className="bots-detail">
             <header className="bot-detail-head">
               <div>
-                <h2 className="bot-detail-title">Bots</h2>
+                <h2 className="bot-detail-title">Bot details</h2>
               </div>
-              <div className="bot-detail-actions">
-                {props.focusButton}
-                <button type="button" className="btn btn--primary" onClick={createNew}>
-                  + New bot
-                </button>
-              </div>
+              <div className="bot-detail-actions">{props.focusButton}</div>
             </header>
             <div className="state-box">
-              <p>Select a bot or create a new one.</p>
-              <button type="button" className="btn btn--primary" onClick={createNew}>
-                + New bot
-              </button>
+              <p>{bots.length === 0 ? "Bot settings and run history appear here." : "Select a bot to see its settings."}</p>
             </div>
           </div>
         ) : (
@@ -528,11 +531,26 @@ export function BotsView(props: {
                   <button type="button" className="btn" onClick={handleDuplicate}>
                     Duplicate
                   </button>
-                  {isSavedBot && (
-                    <button type="button" className="btn btn--danger" onClick={() => void handleDelete()}>
-                      Delete bot
-                    </button>
-                  )}
+                  {isSavedBot &&
+                    (confirmDeleteId === draft.id ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn--danger"
+                          title="Removes this bot's config and cron schedule"
+                          onClick={() => void handleDelete()}
+                        >
+                          Confirm delete
+                        </button>
+                        <button type="button" className="btn" onClick={() => setConfirmDeleteId(null)}>
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button type="button" className="btn btn--danger" onClick={() => setConfirmDeleteId(draft.id)}>
+                        Delete bot
+                      </button>
+                    ))}
                 </div>
 
             <section className="bot-section">
@@ -630,6 +648,14 @@ export function BotsView(props: {
                 <button type="button" className="btn" disabled={loadingCaps} onClick={() => void refreshCaps()}>
                   <Icon name="refresh" size={12} /> {loadingCaps ? "Scanning…" : "Refresh"}
                 </button>
+                {capsFailed && !loadingCaps && (
+                  <span className="field-help" role="status">
+                    Couldn't scan skills/plugins.{" "}
+                    <button type="button" className="btn" onClick={() => void refreshCaps()}>
+                      Retry
+                    </button>
+                  </span>
+                )}
               </div>
               <CapabilityChecklist
                 title="Skills"

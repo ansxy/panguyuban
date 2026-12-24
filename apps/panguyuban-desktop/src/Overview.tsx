@@ -116,9 +116,9 @@ export function OverviewView(props: {
           <h1>{greeting(now)}</h1>
         </div>
         <div className="pane-tools">
-          {showMeetings && (
+          {showMeetings && meetingsLeft > 0 && (
             <span className="lead overview-summary">
-              {meetingsLeft ? `${meetingsLeft} meeting${meetingsLeft === 1 ? "" : "s"} left today` : "No more meetings today"}
+              {`${meetingsLeft} meeting${meetingsLeft === 1 ? "" : "s"} left today`}
             </span>
           )}
           {props.onToggleWidget && (

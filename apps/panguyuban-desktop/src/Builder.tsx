@@ -631,7 +631,7 @@ function NewPrototype(props: {
                     {a.harness === "antigravity" ? " (untested)" : ""}
                   </option>
                 ))}
-                <option value="">Scripted stand-in (no agent)</option>
+                <option value="">Quick mock-up (no AI agent)</option>
               </select>
               {agentId && (
                 <>
@@ -644,6 +644,7 @@ function NewPrototype(props: {
                 {props.liveAgents.length
                   ? "A real agent asks the questions and writes the PRD. It cannot run commands or touch your files."
                   : "No agent was found on this machine, so the interview uses scripted questions."}
+                {!agentId && " Quick mock-up: a canned prototype built from your steps, not written by an AI."}
               </span>
             </label>
           </div>
@@ -734,7 +735,7 @@ function SessionPane(props: { builder: Builder; project: Project; onNew: () => v
           {confirmDelete ? (
             <>
               <button type="button" className="btn btn--danger" onClick={() => builder.remove(project.id)}>
-                Delete {project.name}
+                Delete {project.name} and its PRD and prototype?
               </button>
               <button type="button" className="btn" onClick={() => setConfirmDelete(false)}>
                 Cancel
@@ -742,7 +743,7 @@ function SessionPane(props: { builder: Builder; project: Project; onNew: () => v
             </>
           ) : (
             <>
-              <button type="button" className="btn" onClick={() => setConfirmDelete(true)}>
+              <button type="button" className="btn btn--quiet" onClick={() => setConfirmDelete(true)}>
                 Delete
               </button>
               <button type="button" className="btn" onClick={props.onNew}>

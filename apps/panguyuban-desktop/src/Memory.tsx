@@ -116,6 +116,7 @@ export function MemoryView(props: {
   const [statuses, setStatuses] = useState<MemoryTarget[]>([]);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   // The open composer: its starting fields and a number that resets it when another handoff is opened.
   const [composer, setComposer] = useState<{ fields: Fields; n: number } | null>(null);
   const counter = useRef(0);
@@ -214,21 +215,39 @@ export function MemoryView(props: {
                       <span className="memory-path">{t.path}</span>
                       <span className="feature-note">{stateText(t)}</span>
                     </div>
-                    {t.written && (
-                      <button
-                        type="button"
-                        className="btn memory-remove"
-                        disabled={busy}
-                        onClick={() =>
-                          act(
-                            () => memoryRemove(t.id).then(() => memoryStatus(memory.text)),
-                            () => `Removed from ${t.label}`,
-                          )
-                        }
-                      >
-                        Remove
-                      </button>
-                    )}
+                    {t.written &&
+                      (confirmRemove === t.id ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn--danger memory-remove"
+                            disabled={busy}
+                            title={`Edits ${t.path}`}
+                            onClick={() => {
+                              setConfirmRemove(null);
+                              void act(
+                                () => memoryRemove(t.id).then(() => memoryStatus(memory.text)),
+                                () => `Removed from ${t.label}`,
+                              );
+                            }}
+                          >
+                            Remove from {t.path}?
+                          </button>
+                          <button type="button" className="btn" onClick={() => setConfirmRemove(null)}>
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn memory-remove"
+                          disabled={busy}
+                          title={`Removes the managed memory block from ${t.path}`}
+                          onClick={() => setConfirmRemove(t.id)}
+                        >
+                          Remove
+                        </button>
+                      ))}
                   </li>
                 ))}
               </ul>
@@ -237,6 +256,13 @@ export function MemoryView(props: {
                   type="button"
                   className="btn btn--primary"
                   disabled={busy || !loaded || !memory.text.trim() || ids.length === 0}
+                  title={
+                    !memory.text.trim()
+                      ? "Write some memory text first"
+                      : ids.length === 0
+                        ? "Turn on at least one agent"
+                        : undefined
+                  }
                   onClick={() =>
                     act(
                       () => memorySync(memory.text, ids),
@@ -247,7 +273,7 @@ export function MemoryView(props: {
                   Write to agents
                 </button>
                 <span className="measured" role="status">
-                  {note}
+                  {note || (!memory.text.trim() ? "Write some memory text first." : ids.length === 0 ? "Turn on at least one agent." : "")}
                 </span>
               </div>
             </div>

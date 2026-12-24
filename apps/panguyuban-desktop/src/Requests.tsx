@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { pickLocalPath } from "./api";
-import { ReqResizer, VarInput, VarTextarea } from "./RequestsControls";
+import { Dialog, ReqResizer, VarInput, VarTextarea } from "./RequestsControls";
 import {
   buildCurlCommand,
   buildVariableMap,
@@ -79,6 +79,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
   const [selectedExampleId, setSelectedExampleId] = useState<string | null>(null);
   const [compareExampleId, setCompareExampleId] = useState<string | null>(null);
 
+  const rootRef = useRef<HTMLDivElement>(null); // display:contents wrapper, only for scoping Cmd+Enter
   const colFileInput = useRef<HTMLInputElement>(null);
   const envFileInput = useRef<HTMLInputElement>(null);
   const importWrapRef = useRef<HTMLDivElement>(null);
@@ -112,7 +113,16 @@ export function RequestsView({ requests }: { requests: Requests }) {
   // Global keyboard shortcuts scoped to RequestsView
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      // ponytail: any open Requests Dialog (incl. sidebar-local ones) blocks shortcuts; checked via DOM, no shared state
+      const toggleJump = showQuickJump && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k";
+      if (!toggleJump && document.querySelector('.req-modal-backdrop [role="dialog"]')) return;
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        // Only from inside this view: other panes in a Space (chat, terminal) own their Cmd+Enter.
+        if (e.repeat || !rootRef.current?.contains(e.target as Node)) return;
+        e.preventDefault();
+        if (pending) requests.cancelCurrent();
+        else if (draft?.url.trim()) requests.sendCurrent();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setShowQuickJump((v) => !v);
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
@@ -126,8 +136,9 @@ export function RequestsView({ requests }: { requests: Requests }) {
           setSaveToModal(true);
         }
       } else if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        const tag = (document.activeElement as HTMLElement | null)?.tagName;
-        if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+        const el = document.activeElement as HTMLElement | null;
+        const tag = el?.tagName;
+        if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && !el?.isContentEditable && el?.getAttribute("role") !== "textbox") {
           e.preventDefault();
           if (meta.sidebarCollapsed) requests.toggleSidebar();
           window.setTimeout(() => sidebarFilterRef.current?.focus(), 0);
@@ -136,7 +147,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [currentTab, folderTargets, meta.sidebarCollapsed, requests]);
+  }, [currentTab, folderTargets, meta.sidebarCollapsed, requests, pending, draft?.url, showQuickJump]);
 
   const varMap = useMemo<VarMap>(
     () => buildVariableMap(activeEnv, currentContext.collection?.variables ?? [], envsDoc.globals),
@@ -229,7 +240,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
     draft.examples.find((e) => e.id === selectedExampleId) ?? draft.examples[0] ?? null;
 
   return (
-    <>
+    <div ref={rootRef} style={{ display: "contents" }}>
       <div className="tabbar req-topbar" role="toolbar" aria-label="Request tabs">
         <button
           type="button"
@@ -491,12 +502,6 @@ export function RequestsView({ requests }: { requests: Requests }) {
                 if (pending) requests.cancelCurrent();
                 else requests.sendCurrent();
               }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                  e.preventDefault();
-                  if (!pending) requests.sendCurrent();
-                }
-              }}
             >
               <div className="req-line">
                 <div className="req-target">
@@ -537,7 +542,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
                 )}
                 <button
                   type="button"
-                  className="refresh-btn req-bar-btn"
+                  className="btn req-bar-btn"
                   title={currentTab.kind === "saved" ? "Save changes (⌘S)" : "Save to a collection (⌘S)"}
                   onClick={handleSaveClick}
                 >
@@ -545,7 +550,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
                 </button>
                 <button
                   type="button"
-                  className="refresh-btn req-bar-btn"
+                  className="btn req-bar-btn"
                   title="Copy resolved request as curl command"
                   disabled={!draft.url.trim()}
                   onClick={handleCopyCurl}
@@ -734,6 +739,7 @@ export function RequestsView({ requests }: { requests: Requests }) {
               compareExampleId={compareExampleId}
               onClearCompareExample={() => setCompareExampleId(null)}
               onCancel={requests.cancelCurrent}
+              onRetry={requests.sendCurrent}
               onSaveExample={requests.saveExampleOnCurrent}
               onExtractToEnv={requests.upsertEnvVariable}
             />
@@ -760,17 +766,12 @@ export function RequestsView({ requests }: { requests: Requests }) {
       )}
 
       {saveToModal && (
-        <div className="req-modal-backdrop" onClick={() => setSaveToModal(false)}>
-          <form
-            className="req-modal req-modal--sm"
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={async (e) => {
+        <Dialog onClose={() => setSaveToModal(false)} className="req-modal req-modal--sm" onSubmit={async (e) => {
               e.preventDefault();
               if (!saveToDir) return;
               await requests.promoteScratchToCollection(saveToDir, saveToName || "Untitled Request");
               setSaveToModal(false);
-            }}
-          >
+            }}>
             <h3>Save Request to Collection</h3>
             {folderTargets.length === 0 ? (
               <p className="req-note">Create or import a collection in the sidebar first.</p>
@@ -814,13 +815,11 @@ export function RequestsView({ requests }: { requests: Requests }) {
                 Save
               </button>
             </div>
-          </form>
-        </div>
+        </Dialog>
       )}
 
       {requests.pendingConfirm && (
-        <div className="req-modal-backdrop" onClick={() => requests.resolveConfirm(false)}>
-          <div className="req-modal req-modal--sm" onClick={(e) => e.stopPropagation()}>
+        <Dialog onClose={() => requests.resolveConfirm(false)} className="req-modal req-modal--sm">
             <h3>Confirm Request on Protected Environment</h3>
             <p className="req-warn-banner">
               Environment: <strong>{requests.pendingConfirm.envName}</strong>
@@ -837,13 +836,11 @@ export function RequestsView({ requests }: { requests: Requests }) {
                 Send {requests.pendingConfirm.method}
               </button>
             </div>
-          </div>
-        </div>
+        </Dialog>
       )}
 
       {requests.pendingConflict && (
-        <div className="req-modal-backdrop" onClick={() => requests.resolveConflict("cancel")}>
-          <div className="req-modal req-modal--sm" onClick={(e) => e.stopPropagation()}>
+        <Dialog onClose={() => requests.resolveConflict("cancel")} className="req-modal req-modal--sm">
             <h3>File Changed on Disk</h3>
             <p className="req-note">{requests.pendingConflict.message}</p>
             <div className="req-modal-foot">
@@ -857,13 +854,11 @@ export function RequestsView({ requests }: { requests: Requests }) {
                 Overwrite disk
               </button>
             </div>
-          </div>
-        </div>
+        </Dialog>
       )}
 
       {requests.pendingImportCollision && (
-        <div className="req-modal-backdrop" onClick={() => requests.resolveImportCollision("cancel")}>
-          <div className="req-modal req-modal--sm" onClick={(e) => e.stopPropagation()}>
+        <Dialog onClose={() => requests.resolveImportCollision("cancel")} className="req-modal req-modal--sm">
             <h3>Collection “{requests.pendingImportCollision.collectionName}” Already Exists</h3>
             <p className="req-note">
               Folder <code>{requests.pendingImportCollision.slug}</code> already exists in your workspace.
@@ -903,13 +898,11 @@ export function RequestsView({ requests }: { requests: Requests }) {
                 Import as copy
               </button>
             </div>
-          </div>
-        </div>
+        </Dialog>
       )}
 
       {requests.pendingCloseDirty && (
-        <div className="req-modal-backdrop" onClick={() => requests.setPendingCloseDirty(null)}>
-          <div className="req-modal req-modal--sm" onClick={(e) => e.stopPropagation()}>
+        <Dialog onClose={() => requests.setPendingCloseDirty(null)} className="req-modal req-modal--sm">
             <h3>Unsaved Changes in “{requests.pendingCloseDirty.name}”</h3>
             <p className="req-note">Save your edits to disk before closing this tab?</p>
             <div className="req-modal-foot">
@@ -935,10 +928,9 @@ export function RequestsView({ requests }: { requests: Requests }) {
                 Save & Close
               </button>
             </div>
-          </div>
-        </div>
+        </Dialog>
       )}
-    </>
+    </div>
   );
 }
 

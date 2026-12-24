@@ -282,7 +282,9 @@ function JsonPrettierTool(): React.JSX.Element {
                   </>
                 )}
                 {result && !result.ok && <span className="chip chip--bad">Invalid JSON</span>}
-                {status && <span className="tools-status-inline">{status}</span>}
+                <span role="status" className="tools-status-inline" data-bad={/^Could not/.test(status) || undefined}>
+                  {status}
+                </span>
               </div>
             </div>
 
@@ -545,7 +547,7 @@ function ImageToPdfTool(): React.JSX.Element {
             {error}
           </div>
         )}
-        {status && !error && <div className="tools-banner tools-banner--ok">{status}</div>}
+        {status && !error && <div className="tools-banner tools-banner--ok" role="status">{status}</div>}
 
         {items.length > 0 && (
           <div className="tools-thumb-grid">
@@ -893,7 +895,7 @@ function SplitPdfTool(): React.JSX.Element {
             {error}
           </div>
         )}
-        {status && !error && <div className="tools-banner tools-banner--ok">{status}</div>}
+        {status && !error && <div className="tools-banner tools-banner--ok" role="status">{status}</div>}
       </div>
     </div>
   );

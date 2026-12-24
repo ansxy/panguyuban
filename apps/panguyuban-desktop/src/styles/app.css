@@ -523,6 +523,8 @@
 .feature-list {
   list-style: none;
   gap: 0;
+  margin: 0;
+  padding: 0;
 }
 
 .feature-row {
@@ -531,9 +533,10 @@
   gap: var(--space-md);
   padding: var(--space-sm) 0;
   border-top: var(--rule-hair) solid var(--color-rule);
+  cursor: pointer;
 }
 
-.feature-row:first-child {
+.feature-list > li:first-child > .feature-row {
   padding-top: 0;
   border-top: 0;
 }
@@ -593,8 +596,7 @@
 }
 
 .settings-save {
-  position: sticky;
-  bottom: 0;
+  /* ponytail: static at the end of the connection sections; sticky made it float over Features/Appearance. */
   display: flex;
   align-items: center;
   gap: var(--space-md);
@@ -1413,6 +1415,12 @@ html[data-resizing] .workspace-grid {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
+.btn--quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--color-ink-2);
+}
+
 .builder-new {
   align-items: stretch;
 }
@@ -1811,7 +1819,12 @@ html[data-resizing] .workspace-grid {
 
   .main-stage--builder {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+
+  .main-stage--builder > :last-child {
+    max-height: 40vh;
+    overflow: auto;
   }
 }
 
@@ -1958,9 +1971,24 @@ html[data-resizing] .workspace-grid {
 
 .space-item:hover .space-remove,
 .space-item:focus-within .space-remove,
-.space-remove:focus-visible {
+.space-remove:focus-visible,
+.space-remove[data-confirm] {
   opacity: 1;
   pointer-events: auto;
+}
+
+.space-remove:hover,
+.space-remove[data-confirm] {
+  color: var(--danger, #d14343);
+}
+
+.space-remove[data-confirm] {
+  padding: 0 var(--space-xs, 8px);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--surface, var(--bg, #fff));
+  border: 1px solid currentColor;
 }
 
 .space-item:hover .space-branch,
@@ -2780,13 +2808,14 @@ html[data-space-dragging] * {
 
 .req-line {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-xs);
   padding: var(--space-sm);
 }
 
 .req-target {
   display: flex;
-  flex: 1;
+  flex: 1 1 22rem; /* wraps onto its own row when the pane is narrow */
   min-width: 0;
   background: var(--color-paper-3);
   border: var(--rule-hair) solid var(--color-rule);
@@ -5664,8 +5693,14 @@ html[data-space-dragging] * {
   flex-wrap: wrap;
   padding: var(--space-xs) var(--space-md);
 }
-.design-bar textarea {
+.design-diagram {
   flex: 1 1 320px;
+}
+.design-diagram summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+}
+.design-diagram textarea {
   font: var(--text-xs)/1.4 var(--font-outlier);
 }
 .design-error {
@@ -5697,6 +5732,8 @@ html[data-space-dragging] * {
   min-width: 0;
 }
 .design-ask-close {
+  min-width: 28px;
+  min-height: 28px;
   padding: 0 var(--space-xs);
 }
 .design-status {
@@ -5916,8 +5953,8 @@ html[data-space-dragging] * {
 .onboarding-shell {
   min-height: 100vh;
   display: grid;
-  place-items: center;
-  padding: var(--space-lg);
+  place-items: start center; /* top-anchored so the card does not jump as step height changes */
+  padding: max(var(--space-lg), 8vh) var(--space-lg) var(--space-lg);
   background: var(--color-paper);
 }
 
@@ -6074,6 +6111,12 @@ html[data-space-dragging] * {
   display: flex;
   align-items: flex-start;
   gap: var(--space-sm);
+}
+
+.morning-setting-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs, 2px);
 }
 
 .morning-time-input {
@@ -6358,6 +6401,11 @@ html[data-space-dragging] * {
 .tools-status-inline {
   font-size: var(--text-xs);
   color: var(--color-accent);
+}
+
+.tools-status-inline[data-bad] {
+  color: var(--color-bad);
+  font-weight: 600;
 }
 
 .tools-code-input,

@@ -9,7 +9,7 @@ import {
   type MorningCheckHarness,
   type MorningCheckState,
 } from "./api";
-import { formatCheckedTime, isMorningCheckDue } from "./morning_check_schedule";
+import { formatCheckedTime, isMorningCheckDue, localDateKey } from "./morning_check_schedule";
 
 const SCHEDULE_POLL_MS = 60_000;
 
@@ -34,6 +34,7 @@ export function useMorningCheck(): MorningCheckController {
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
   const runningRef = useRef(false);
+  const failedDateRef = useRef<string | null>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
 
@@ -45,7 +46,9 @@ export function useMorningCheck(): MorningCheckController {
     try {
       const next = await morningCheckRun();
       setState(next);
+      failedDateRef.current = null;
     } catch (err) {
+      failedDateRef.current = localDateKey(new Date());
       setRunError(String(err));
     } finally {
       runningRef.current = false;
@@ -80,7 +83,7 @@ export function useMorningCheck(): MorningCheckController {
   useEffect(() => {
     if (!loaded) return;
     const timer = setInterval(() => {
-      if (!runningRef.current && isMorningCheckDue(stateRef.current, new Date())) {
+      if (!runningRef.current && isMorningCheckDue({ ...stateRef.current, lastFailedDate: failedDateRef.current }, new Date())) {
         void runNow();
       }
     }, SCHEDULE_POLL_MS);
@@ -137,7 +140,7 @@ export function MorningCheckSettings({ check }: { check: MorningCheckController 
               aria-label="Daily Node.js vulnerability check"
               onClick={() => void update({ enabled: !config.enabled })}
             />
-            <div>
+            <div className="morning-setting-text">
               <span className="field-label">Node.js security news</span>
               <span className="field-help">
                 Fetches the official Node.js vulnerability feed and asks your agent to summarize it.

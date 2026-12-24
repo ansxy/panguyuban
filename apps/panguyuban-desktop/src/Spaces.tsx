@@ -608,6 +608,13 @@ export function SidebarSpaces(props: {
   onOpen: (id: string) => void;
 }) {
   const { spaces } = props;
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  // ponytail: auto-cancel after 4s; WebKit may not focus buttons on click so blur alone is not enough
+  useEffect(() => {
+    if (!confirmId) return;
+    const t = setTimeout(() => setConfirmId(null), 4000);
+    return () => clearTimeout(t);
+  }, [confirmId]);
   return (
     <nav className="sidebar-group sidebar-group--spaces" aria-label="Spaces">
       <div className="nav-group-head">
@@ -662,11 +669,21 @@ export function SidebarSpaces(props: {
                 <button
                   type="button"
                   className="refresh-btn space-remove"
-                  aria-label={`Close space ${name}`}
-                  title="Close space (ends its terminals)"
-                  onClick={() => spaces.remove(space.id)}
+                  data-confirm={confirmId === space.id || undefined}
+                  aria-label={confirmId === space.id ? `End terminals and close space ${name}` : `Close space ${name}`}
+                  title={confirmId === space.id ? "Click again to end its terminals" : "Close space (ends its terminals)"}
+                  onClick={() => {
+                    if (confirmId === space.id) {
+                      setConfirmId(null);
+                      spaces.remove(space.id);
+                    } else setConfirmId(space.id);
+                  }}
+                  onBlur={() => setConfirmId((c) => (c === space.id ? null : c))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setConfirmId(null);
+                  }}
                 >
-                  <Icon name="close" size={12} />
+                  {confirmId === space.id ? "End terminals?" : <Icon name="close" size={12} />}
                 </button>
               </div>
               {showAgents && (

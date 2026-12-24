@@ -6,6 +6,8 @@ export interface MorningScheduleInput {
   lastResult: {
     runDate: string;
   } | null;
+  /** Local date of a failed run; suppresses auto-retry for the rest of that day. */
+  lastFailedDate?: string | null;
 }
 
 /** Local calendar date formatted as "YYYY-MM-DD" (matches Rust chrono::Local). */
@@ -32,7 +34,7 @@ function parseMinutes(hhmm: string): number {
 export function isMorningCheckDue(state: MorningScheduleInput, now: Date): boolean {
   if (!state.config.enabled) return false;
   const today = localDateKey(now);
-  if (state.lastResult?.runDate === today) return false;
+  if (state.lastResult?.runDate === today || state.lastFailedDate === today) return false;
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
   return nowMinutes >= parseMinutes(state.config.time);
 }

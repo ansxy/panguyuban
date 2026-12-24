@@ -116,15 +116,14 @@ export function OnboardingView(props: {
             <p className="lead">
               Panguyuban adapts its navigation, Overview, and Settings to match your workflow.
             </p>
-            <div className="onboarding-modes" role="radiogroup" aria-label="Workspace mode">
+            <div className="onboarding-modes" role="group" aria-label="Workspace mode">
               {MODE_OPTIONS.map((opt) => {
                 const selected = pickedMode === opt.mode;
                 return (
                   <button
                     key={opt.mode}
                     type="button"
-                    role="radio"
-                    aria-checked={selected}
+                    aria-pressed={selected}
                     className="onboarding-mode-card"
                     data-selected={selected || undefined}
                     onClick={() => selectMode(opt.mode)}
@@ -149,18 +148,20 @@ export function OnboardingView(props: {
               {modeWidgets.map((w) => {
                 const checked = widgets[w.key] !== false;
                 return (
-                  <li key={w.key} className="feature-row">
+                  <li key={w.key}>
+                   <label className="feature-row">
                     <button
                       type="button"
                       role="switch"
                       className="switch"
                       aria-checked={checked}
-                      aria-label={w.label}
+                      aria-labelledby={`ob-${w.key}`}
                       onClick={() => setWidgets((prev) => ({ ...prev, [w.key]: !checked }))}
                     />
                     <div className="feature-text">
-                      <span className="feature-name">{w.label}</span>
+                      <span className="feature-name" id={`ob-${w.key}`}>{w.label}</span>
                     </div>
+                   </label>
                   </li>
                 );
               })}

@@ -1,5 +1,5 @@
 import React, { useRef, useState } from "react";
-import { ReqResizer } from "./RequestsControls";
+import { Dialog, ReqResizer } from "./RequestsControls";
 import type { EnvColor, EnvironmentConfig, EnvironmentsDoc, EnvVariable } from "./requests_types";
 
 const ENV_COLORS: { id: EnvColor; label: string }[] = [
@@ -78,8 +78,7 @@ export function RequestsEnvsModal({ doc, providerName, onSave, onImportPostmanEn
   }
 
   return (
-    <div className="req-modal-backdrop" onClick={onClose}>
-      <div className="req-modal req-modal--envs" onClick={(e) => e.stopPropagation()}>
+    <Dialog onClose={onClose} className="req-modal req-modal--envs">
         <div className="req-modal-head">
           <h3>Environments & Variables</h3>
           <div className="req-modal-head-actions">
@@ -308,7 +307,6 @@ export function RequestsEnvsModal({ doc, providerName, onSave, onImportPostmanEn
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }
