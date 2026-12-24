@@ -833,7 +833,7 @@ export function TerminalStages(props: {
   useEffect(() => {
     const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Enter" || !e.shiftKey || e.altKey || (isMac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey)) return;
+      if (e.key !== "Enter" || e.repeat || !e.shiftKey || e.altKey || (isMac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey)) return;
       if (!(e.target as HTMLElement | null)?.closest?.(".term-stage:not([hidden])")) return;
       e.preventDefault();
       e.stopPropagation();
@@ -849,7 +849,8 @@ export function TerminalStages(props: {
         return space.tabs.map((tab) => {
           const visible = props.shown && space.id === spaces.active?.id && tab.id === spaces.currentTab?.id;
           const panes = layoutPanes(tab.root).sort(([a], [b]) => a.pane.localeCompare(b.pane));
-          const zoomPane = panes.length > 1 && panes.some(([l]) => l.pane === zoomed[tab.id]) ? zoomed[tab.id] : undefined;
+          // Zoom holds only while the zoomed pane keeps focus, so a split or focus move never lands on a hidden pane.
+          const zoomPane = panes.length > 1 && tab.focused === zoomed[tab.id] && panes.some(([l]) => l.pane === zoomed[tab.id]) ? zoomed[tab.id] : undefined;
           return (
             <main key={tab.id} className="main-stage term-stage" hidden={!visible}>
               {panes.map(([leaf, r]) => {
@@ -908,7 +909,7 @@ export function TerminalStages(props: {
                         onSplit={(dir) => spaces.split(space.id, tab.id, leaf.pane, dir)}
                         agent={agents.find((a) => a.pane === leaf.pane)?.session}
                         zoomed={zoomPane === leaf.pane}
-                        onZoom={panes.length > 1 ? () => toggleZoom(tab.id, leaf.pane) : undefined}
+                        onZoom={panes.length > 1 ? () => { spaces.focusPane(space.id, tab.id, leaf.pane); toggleZoom(tab.id, leaf.pane); } : undefined}
                         onClose={() => spaces.closePane(space.id, tab.id, leaf.pane)}
                         onHeaderPointerDown={(e) =>
                           props.onStartPaneDrag(

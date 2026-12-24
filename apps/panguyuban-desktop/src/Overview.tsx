@@ -98,11 +98,12 @@ export function OverviewView(props: {
   const waitingAgents = liveAgents.filter((a) => a.status === "waiting");
   const busyAgents = liveAgents.filter((a) => a.status === "busy");
   const waiting = waitingAgents.length;
-  const headline = todayHeadline(waiting, busyAgents.length);
+  const showAgents = visible.has("agents");
+  const headline = showAgents ? todayHeadline(waiting, busyAgents.length) : null;
   const recentPrototypes = (props.prototypes ?? []).slice(0, 5);
   const anyCard =
     visible.has("bots") ||
-    visible.has("agents") ||
+    (showAgents && !headline) ||
     visible.has("runtime") ||
     visible.has("reviewPrs") ||
     visible.has("mergePrs") ||
@@ -198,7 +199,7 @@ export function OverviewView(props: {
       ) : (
       <div className="overview-layout" data-no-rail={!showMeetings || undefined}>
         <div className="overview-main">
-          {waiting > 0 && (
+          {showAgents && waiting > 0 && (
             <div className="today-queue">
               {waitingAgents.map((a) => (
                 <div key={a.session_id} className="today-card">
@@ -217,7 +218,7 @@ export function OverviewView(props: {
               ))}
             </div>
           )}
-          {busyAgents.length > 0 && (
+          {showAgents && busyAgents.length > 0 && (
             <div className="today-working">
               <h2 className="today-working-title">Working right now</h2>
               <ul>
@@ -241,7 +242,7 @@ export function OverviewView(props: {
               <BotsOverviewCard bots={props.bots} onOpenBot={props.onOpenBot} />
             )}
             {/* The Today hero already lists live agents; the card is only the empty state now. */}
-            {visible.has("agents") && waiting === 0 && busyAgents.length === 0 && (
+            {showAgents && !headline && (
             <Card title="Agents" alert={waiting > 0} empty="No agents working">
               {liveAgents.map((a) => (
                 <Row
