@@ -840,17 +840,17 @@ export function HarnessIcon({ harness, size = 14 }: { harness: Harness | "gemini
   );
 }
 
-/** Compact bottom status bar: inline agent limit meters on the left, gear icon for Settings on the right. */
+/** The workbench status bar: workspace items (`lead`) on the left, agent limit meters on the right. */
 export function AgentFooter(props: {
   agents: AgentsState;
   showLimits: boolean;
-  settingsActive: boolean;
+  lead?: React.ReactNode;
   onOpenAgents: () => void;
-  onOpenSettings: () => void;
 }) {
   const now = useNow(30_000);
   return (
-    <footer className="app-footer" aria-label="Agent limits and settings">
+    <footer className="app-footer" aria-label="Status bar">
+      <div className="statusbar-lead">{props.lead}</div>
       {props.showLimits && (
         <div className="footer-limits">
           {props.agents.usage.map((report) => {
@@ -906,19 +906,6 @@ export function AgentFooter(props: {
           </button>
         </div>
       )}
-      <div className="footer-actions">
-        <button
-          type="button"
-          className="footer-icon-btn footer-settings-btn"
-          data-current={props.settingsActive || undefined}
-          aria-current={props.settingsActive ? "page" : undefined}
-          aria-label="Settings"
-          title="Settings"
-          onClick={props.onOpenSettings}
-        >
-          <Icon name="settings" size={15} />
-        </button>
-      </div>
     </footer>
   );
 }

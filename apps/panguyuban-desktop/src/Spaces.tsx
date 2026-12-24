@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { type AgentSession, SpaceStatus, spaceStatus, type TermInfo, termKillSession, termSessions } from "./api";
-import { HarnessIcon, shortModel, STATUS } from "./Agents";
+import { HarnessIcon, STATUS } from "./Agents";
 import {
   computeDropEdge,
   type DropEdge,
@@ -18,7 +18,6 @@ import {
   parseSaved,
   sessionNames,
   snapshot,
-  spaceInitials,
   type Space,
   type SpaceViewSection,
   splitLeafAtEdge,
@@ -423,6 +422,8 @@ export function useSpaces(sessions: AgentSession[], enabled = true) {
   return {
     resizeSplit,
     agentsOf,
+    /** The folder a pane's shell is in now, or where it started. */
+    paneCwdOf: (pane: string, fallback: string): string => paneCwd[pane] ?? fallback,
     showPane,
     list,
     active,
@@ -641,57 +642,30 @@ export function SpaceDragGhost({ drag }: { drag: SpaceDragState | null }) {
   );
 }
 
-/** Sidebar list of spaces: single-line folder rows, staying expanded whenever an agent is present. */
+/** Explorer tree: Spaces > tabs > panes, each pane with its agent's live state. */
 export function SidebarSpaces(props: {
   spaces: SpacesState;
   inTerminal?: boolean;
-  /** The 56px rail: one initials tile per space. */
-  collapsed?: boolean;
   hoverSpaceId?: string | null;
   dragging?: boolean;
+  sectionMeta: (section: SpaceViewSection) => SectionMeta;
   onOpen: (id: string) => void;
 }) {
   const { spaces } = props;
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [folded, setFolded] = useState<Set<string>>(() => new Set());
   // ponytail: auto-cancel after 4s; WebKit may not focus buttons on click so blur alone is not enough
   useEffect(() => {
     if (!confirmId) return;
     const t = setTimeout(() => setConfirmId(null), 4000);
     return () => clearTimeout(t);
   }, [confirmId]);
-  if (props.collapsed) {
-    return (
-      <nav className="rail-spaces" aria-label="Spaces">
-        {spaces.list.map((space) => {
-          const name = spaceName(spaces.cwdOf(space));
-          const statuses = spaces.agentsOf(space).map((a) => a.session.status);
-          const state = statuses.includes("waiting") ? "waiting" : statuses.includes("busy") ? "busy" : undefined;
-          const selected = space.id === spaces.active?.id;
-          return (
-            <button
-              key={space.id}
-              type="button"
-              className="rail-tile"
-              data-space-drop={space.id}
-              data-current={(props.inTerminal && selected) || undefined}
-              data-selected-space={selected || undefined}
-              data-drop-hover={props.hoverSpaceId === space.id || undefined}
-              data-state={state}
-              aria-current={props.inTerminal && selected ? "page" : undefined}
-              aria-label={state ? `${name}, an agent is ${state === "waiting" ? "waiting on you" : "working"}` : name}
-              title={name}
-              onClick={() => props.onOpen(space.id)}
-            >
-              {spaceInitials(name)}
-            </button>
-          );
-        })}
-        <button type="button" className="rail-tile rail-tile--add" aria-label="New space" title="New space" onClick={spaces.add}>
-          <Icon name="plus" size={14} />
-        </button>
-      </nav>
-    );
-  }
+  const toggleFold = (id: string) =>
+    setFolded((all) => {
+      const next = new Set(all);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   return (
     <nav className="sidebar-group sidebar-group--spaces" aria-label="Spaces">
       <div className="nav-group-head">
@@ -700,7 +674,7 @@ export function SidebarSpaces(props: {
           <Icon name="plus" size={13} />
         </button>
       </div>
-      <div className="spaces-list">
+      <div className="spaces-list" role="tree" aria-label="Spaces, tabs and panes">
         {spaces.list.map((space) => {
           const cwd = spaces.cwdOf(space);
           const name = spaceName(cwd);
@@ -708,13 +682,11 @@ export function SidebarSpaces(props: {
           const selected = space.id === spaces.active?.id;
           const current = Boolean(props.inTerminal && selected);
           const dropHover = props.hoverSpaceId === space.id;
-          const agents = [...spaces.agentsOf(space)].sort(
-            (a, b) => STATUS[a.session.status].rank - STATUS[b.session.status].rank
-          );
+          const agents = spaces.agentsOf(space);
           const waiting = agents.some((a) => a.session.status === "waiting");
-          const showAgents = agents.length > 0;
+          const open = !folded.has(space.id);
           return (
-            <div key={space.id} className="space-group">
+            <div key={space.id} className="space-group" role="treeitem" aria-expanded={open} aria-selected={selected}>
               <div
                 className="nav-item space-item"
                 data-space-drop={space.id}
@@ -726,16 +698,21 @@ export function SidebarSpaces(props: {
               >
                 <button
                   type="button"
+                  className="tree-twisty"
+                  aria-label={open ? `Fold ${name}` : `Unfold ${name}`}
+                  onClick={() => toggleFold(space.id)}
+                >
+                  <Icon name={open ? "chevronDown" : "chevronRight"} size={12} />
+                </button>
+                <button
+                  type="button"
                   className="nav-item-main"
                   aria-current={current ? "page" : undefined}
                   title={s?.branch ? `${cwd} (${s.branch})` : cwd}
                   onClick={() => props.onOpen(space.id)}
                 >
-                  <span className="nav-glyph space-badge" aria-hidden="true">
-                    {name.replace(/^[^a-z0-9]+/i, "")[0]?.toUpperCase() ?? "~"}
-                  </span>
                   <span className="nav-label">{name}</span>
-                  {selected && s?.branch && (
+                  {s?.branch && (
                     <span className="space-branch">
                       {s.ahead > 0 && `↑${s.ahead} `}
                       {s.behind > 0 && `↓${s.behind} `}
@@ -763,29 +740,61 @@ export function SidebarSpaces(props: {
                   {confirmId === space.id ? "End terminals?" : <Icon name="close" size={12} />}
                 </button>
               </div>
-              {showAgents && (
-                <div className="space-agents">
-                  {agents.map(({ session: a, tabId, pane }) => {
-                    const model = shortModel(a.model);
+              {open && (
+                <div className="tree-children" role="group">
+                  {space.tabs.map((tab, idx) => {
+                    const tabCurrent = selected && tab.id === space.activeTab;
+                    const panes = paneIds(tab.root);
                     return (
-                      <button
-                        key={pane}
-                        type="button"
-                        className="space-agent"
-                        data-status={a.status}
-                        title={`${a.name}${model ? ` (${model})` : ""} (${STATUS[a.status].label}, ${a.cwd})`}
-                        onClick={() => {
-                          spaces.showPane(space.id, tabId, pane);
-                          props.onOpen(space.id);
-                        }}
-                      >
-                        <span className="status-glyph" aria-label={STATUS[a.status].label}>
-                          {STATUS[a.status].glyph}
-                        </span>
-                        <HarnessIcon harness={a.harness} size={12} />
-                        {a.model?.toLowerCase().includes("gemini") && <HarnessIcon harness="gemini" size={12} />}
-                        <span className="space-agent-name">{a.name}</span>
-                      </button>
+                      <div key={tab.id} role="treeitem" aria-selected={tabCurrent} aria-expanded>
+                        <button
+                          type="button"
+                          className="tree-row tree-row--tab"
+                          data-current={(props.inTerminal && tabCurrent) || undefined}
+                          onClick={() => {
+                            spaces.showPane(space.id, tab.id, tab.focused);
+                            props.onOpen(space.id);
+                          }}
+                        >
+                          <Icon name="terminal" size={12} />
+                          <span className="tree-label">Tab {idx + 1}</span>
+                          {panes.length > 1 && <span className="tree-meta">{panes.length} panes</span>}
+                        </button>
+                        <div role="group">
+                          {panes.map((pane) => {
+                            const leaf = findLeaf(tab.root, pane)!;
+                            const agent = agents.find((a) => a.pane === pane)?.session;
+                            const folder = isViewLeaf(leaf)
+                              ? props.sectionMeta(leaf.section).label
+                              : spaceName(spaces.paneCwdOf(pane, leaf.cwd));
+                            const label = agent?.name ?? folder;
+                            const state = agent ? STATUS[agent.status] : null;
+                            return (
+                              <button
+                                key={pane}
+                                type="button"
+                                role="treeitem"
+                                aria-selected={tabCurrent && tab.focused === pane}
+                                className="tree-row tree-row--pane"
+                                data-status={agent?.status}
+                                data-current={(props.inTerminal && tabCurrent && tab.focused === pane) || undefined}
+                                title={agent ? `${agent.name} (${state!.label}, ${agent.cwd})` : folder}
+                                onClick={() => {
+                                  spaces.showPane(space.id, tab.id, pane);
+                                  props.onOpen(space.id);
+                                }}
+                              >
+                                <span className="status-glyph" aria-label={state ? state.label : undefined} aria-hidden={state ? undefined : true}>
+                                  {state ? state.glyph : isViewLeaf(leaf) ? "▤" : "›"}
+                                </span>
+                                {agent && <HarnessIcon harness={agent.harness} size={11} />}
+                                <span className="tree-label">{label}</span>
+                                {agent && folder !== name && <span className="tree-meta">{folder}</span>}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     );
                   })}
                 </div>

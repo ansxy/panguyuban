@@ -10,6 +10,22 @@
   --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
   --color-canvas-light: oklch(98% 0.004 250);
   --shadow-card: none;
+  --color-paper: #1A1D23; --color-paper-2: #232730; --color-paper-3: #15171C;
+  --color-ink: #E4E7EC; --color-ink-2: #BCC2CC; --color-muted: #8D94A1;
+  --color-rule: #2A2E37; --color-rule-2: #3C424E;
+  --color-accent: #6AA6FF; --color-accent-ink: #0C1A2E; --color-accent-soft: #1D2B42; --color-focus: #8DBBFF;
+  --color-cool: #9CB4D8; --color-cool-soft: #22303F;
+  --color-ok: #7FD4A1; --color-ok-soft: #17332A; --color-bad: #F2857A; --color-bad-soft: #3A2230; --color-error: #F2857A; --color-success: #7FD4A1;
+  --color-attention: #FF8A6B; --color-attention-soft: #3A2722; --color-attention-ink: #FFB8A3;
+  --color-json-key: #AEB8FF; --color-json-string: #9BE3B6; --color-json-number: #F5C77E; --color-json-bool: #D7A6FF; --color-json-null: #F2857A; --color-json-punct: var(--color-muted);
+  --font-display: "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif; --font-body: var(--font-display);
+  --font-outlier: "JetBrains Mono", ui-monospace, monospace;
+  --radius-card: 6px; --radius-pill: 999px; --radius-control: 5px;
+  --tracking-display: -0.015em; --display-weight: 600;
+}
+
+:root[data-theme="tarum"] {
+  --color-canvas-light: oklch(98% 0.004 250);
   --color-paper: #141A33; --color-paper-2: #1C2445; --color-paper-3: #10152B;
   --color-ink: #ECE6D6; --color-ink-2: #C9CDE3; --color-muted: #A3A9C9;
   --color-rule: #232C52; --color-rule-2: #3A4580;
@@ -20,8 +36,7 @@
   --color-json-key: #AEB8FF; --color-json-string: #9BE3B6; --color-json-number: #F5C77E; --color-json-bool: #D7A6FF; --color-json-null: #F2857A; --color-json-punct: var(--color-muted);
   --font-display: "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif; --font-body: var(--font-display);
   --font-outlier: "JetBrains Mono", ui-monospace, monospace;
-  --radius-card: 12px; --radius-pill: 999px; --radius-control: 8px;
-  --tracking-display: -0.025em; --display-weight: 700;
+  --radius-card: 12px; --radius-control: 8px; --tracking-display: -0.025em; --display-weight: 700;
 }
 
 :root[data-theme="console"] {
