@@ -1,14 +1,19 @@
 //! Service map: the user's mapping file and the code patterns it holds.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ast_grep_core::matcher::Pattern;
-use ast_grep_language::SupportLang;
+use ast_grep_core::tree_sitter::StrDoc;
+use ast_grep_core::Node;
+use ast_grep_language::{LanguageExt, SupportLang};
+use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::requests_store::{fnv1a_hex, write_json_atomic};
+use crate::spaces::SKIP_DIRS;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -118,13 +123,20 @@ pub fn save_mapping(root: &Path, mapping: &Mapping, expected_hash: Option<&str>)
     write_json_atomic(&path, &value)
 }
 
+// `$PATHS`, `$PATH_X` and `$$$PATH` are other variables, not `$PATH`.
+fn has_var(text: &str, var: &str) -> bool {
+    text.match_indices(var).any(|(i, _)| {
+        !text[..i].ends_with('$') && !text[i + var.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
+    })
+}
+
 fn compile(rule: &PatternRule, lang: SupportLang) -> Result<Vec<Pattern>, String> {
     let var = match rule.kind {
         Kind::Endpoint | Kind::Prefix | Kind::Call => "$PATH",
         Kind::Target => "$TARGET",
         Kind::Publish | Kind::Subscribe => "$TOPIC",
     };
-    if !rule.pattern.contains(var) {
+    if !has_var(&rule.pattern, var) {
         let name = format!("{:?}", rule.kind).to_lowercase();
         let article = if name.starts_with('e') { "An" } else { "A" };
         return Err(format!("{article} {name} pattern needs {var}"));
@@ -145,10 +157,800 @@ fn compile(rule: &PatternRule, lang: SupportLang) -> Result<Vec<Pattern>, String
         .collect()
 }
 
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Loc {
+    pub project: String,
+    pub file: String,
+    pub line: u32,
+    pub function: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Endpoint {
+    pub method: String,
+    pub path: String,
+    pub loc: Loc,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RawCall {
+    pub method: String,
+    pub path: String,
+    pub target: String,
+    pub loc: Loc,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    pub kind: Kind,
+    pub topic: String,
+    pub loc: Loc,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Function {
+    pub name: String,
+    pub loc: Loc,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Extracted {
+    pub root: String,
+    pub scanned_at: i64,
+    pub projects: Vec<String>,
+    pub endpoints: Vec<Endpoint>,
+    pub calls: Vec<RawCall>,
+    pub events: Vec<Event>,
+    pub functions: Vec<Function>,
+    pub unresolved_calls: BTreeMap<String, u32>,
+    pub skipped_files: u32,
+    pub pattern_errors: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Call {
+    pub method: String,
+    pub path: String,
+    pub to: String,
+    pub endpoints: Vec<usize>,
+    pub loc: Loc,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Edge {
+    pub from: String,
+    pub to: String,
+    pub kind: String,
+    pub count: u32,
+    pub note: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Unmapped {
+    pub name: String,
+    pub calls: u32,
+    pub projects: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceMap {
+    pub root: String,
+    pub scanned_at: i64,
+    pub projects: Vec<String>,
+    pub endpoints: Vec<Endpoint>,
+    pub calls: Vec<Call>,
+    pub events: Vec<Event>,
+    pub functions: Vec<Function>,
+    pub edges: Vec<Edge>,
+    pub unmapped: Vec<Unmapped>,
+    pub unresolved_calls: BTreeMap<String, u32>,
+    pub skipped_files: u32,
+    pub pattern_errors: Vec<String>,
+    pub mapping_error: Option<String>,
+}
+
+const MAX_FILE_BYTES: u64 = 512 * 1024;
+const MANIFESTS: [&str; 4] = ["package.json", "go.mod", "pyproject.toml", "Cargo.toml"];
+// File languages by index: TypeScript, Tsx, JavaScript, Go, Python.
+const LANGS: [SupportLang; 5] =
+    [SupportLang::TypeScript, SupportLang::Tsx, SupportLang::JavaScript, SupportLang::Go, SupportLang::Python];
+
+fn lang_index(ext: &str) -> Option<usize> {
+    Some(match ext {
+        "ts" | "mts" | "cts" => 0,
+        "tsx" => 1,
+        "js" | "jsx" | "mjs" | "cjs" => 2,
+        "go" => 3,
+        "py" => 4,
+        _ => return None,
+    })
+}
+
+fn rule_langs(lang: Lang) -> &'static [usize] {
+    match lang {
+        Lang::Ts => &[0, 1, 2],
+        Lang::Go => &[3],
+        Lang::Python => &[4],
+    }
+}
+
+// Extra checks the built-in patterns need on top of the pattern itself.
+#[derive(Clone, Copy, PartialEq)]
+enum Filter {
+    None,
+    Route,
+    Env,
+}
+
+struct Rule {
+    kind: Kind,
+    user: bool,
+    method: Option<String>,
+    filter: Filter,
+    needle: String,
+    pats: Vec<Pattern>,
+}
+
+fn builtins() -> Vec<(PatternRule, Filter)> {
+    let mut v = Vec::new();
+    let mut add = |kind, pattern: String, lang, method: Option<&str>, f| {
+        v.push((PatternRule { kind, pattern, lang, method: method.map(String::from) }, f));
+    };
+    add(Kind::Prefix, "@Controller($PATH)".into(), Lang::Ts, None, Filter::None);
+    for (dec, m) in [("Get", "GET"), ("Post", "POST"), ("Put", "PUT"), ("Patch", "PATCH"), ("Delete", "DELETE")] {
+        add(Kind::Endpoint, format!("@{dec}($PATH)"), Lang::Ts, Some(m), Filter::None);
+        add(Kind::Endpoint, format!("@{dec}()"), Lang::Ts, Some(m), Filter::None);
+    }
+    for m in ["get", "post", "put", "patch", "delete"] {
+        add(Kind::Endpoint, format!("$APP.{m}($PATH, $$$)"), Lang::Ts, Some(m), Filter::Route);
+        add(Kind::Call, format!("axios.{m}($PATH, $$$)"), Lang::Ts, Some(m), Filter::None);
+    }
+    add(Kind::Call, "fetch($PATH, $$$)".into(), Lang::Ts, None, Filter::None);
+    add(Kind::Call, "axios($PATH, $$$)".into(), Lang::Ts, None, Filter::None);
+    for (p, lang) in [
+        ("process.env.$TARGET", Lang::Ts),
+        ("import.meta.env.$TARGET", Lang::Ts),
+        ("os.Getenv($TARGET)", Lang::Go),
+        ("os.getenv($TARGET)", Lang::Python),
+        ("os.environ[$TARGET]", Lang::Python),
+    ] {
+        add(Kind::Target, p.into(), lang, None, Filter::Env);
+    }
+    v
+}
+
+// The longest plain word in a pattern: a file without it cannot match, so we skip the parse work.
+fn needle(pattern: &str) -> String {
+    pattern
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .filter(|t| !t.contains('$'))
+        .max_by_key(|t| t.len())
+        .unwrap_or("")
+        .to_string()
+}
+
+// Rules per file language. User rules come first so they win when both match one node.
+fn build_rules(mapping: &Mapping, errors: &mut Vec<String>) -> Vec<Vec<Rule>> {
+    let mut out: Vec<Vec<Rule>> = LANGS.iter().map(|_| Vec::new()).collect();
+    let user = mapping.patterns.iter().map(|r| (r.clone(), Filter::None, true));
+    let built = builtins().into_iter().map(|(r, f)| (r, f, false));
+    for (r, filter, is_user) in user.chain(built) {
+        for &li in rule_langs(r.lang) {
+            let pats = if !is_user && !r.pattern.contains('$') {
+                // `@Get()` has nothing to capture, which `compile` would refuse.
+                Pattern::try_new(&r.pattern, LANGS[li]).map(|p| vec![p]).map_err(|e| format!("{e}"))
+            } else {
+                compile(&r, LANGS[li])
+            };
+            // A bare `os.Getenv($TARGET)` parses as junk in Go, so it also gets one inside a function.
+            // ponytail: only the pattern as written, a `, $$$` tail gets no extra variant here.
+            let pats = pats.map(|mut v| {
+                if li == 3 {
+                    let wrapped = format!("func _() {{ {} }}", r.pattern);
+                    v.extend(Pattern::contextual(&wrapped, "call_expression", LANGS[li]));
+                }
+                v
+            });
+            match pats {
+                Ok(pats) => out[li].push(Rule {
+                    kind: r.kind,
+                    user: is_user,
+                    method: r.method.clone(),
+                    filter,
+                    needle: needle(&r.pattern),
+                    pats,
+                }),
+                Err(e) if !errors.contains(&e) => errors.push(e),
+                Err(_) => {}
+            }
+        }
+    }
+    out
+}
+
+fn unquote(s: &str) -> Option<&str> {
+    let b = s.as_bytes();
+    (s.len() >= 2 && matches!(b[0], b'\'' | b'"' | b'`') && b[0] == b[s.len() - 1]).then(|| &s[1..s.len() - 1])
+}
+
+// Each `${...}` becomes `:p`.
+fn strip_templates(s: &str) -> String {
+    let (mut out, mut depth) = (String::new(), 0);
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if depth == 0 && c == '$' && it.peek() == Some(&'{') {
+            it.next();
+            depth = 1;
+            out.push_str(":p");
+        } else if depth > 0 {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+// The inside of a path literal as a path: no base-URL variable, no query, no empty segments.
+fn clean(inner: &str) -> String {
+    let s = strip_templates(inner);
+    let s = s.strip_prefix(":p").filter(|r| r.starts_with('/')).unwrap_or(&s);
+    let s = s.split(['?', '#']).next().unwrap_or("");
+    format!("/{}", s.split('/').filter(|x| !x.is_empty()).collect::<Vec<_>>().join("/"))
+}
+
+// Every parameter segment (`:id`, `{id}`, `${id}`) becomes `:p`.
+fn placeholders(path: &str) -> String {
+    let segs: Vec<&str> = path
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| if s.starts_with(':') || s.starts_with('{') || s.contains(":p") { ":p" } else { s })
+        .collect();
+    format!("/{}", segs.join("/"))
+}
+
+fn normalize_path(raw: &str) -> Option<String> {
+    unquote(raw).map(|i| placeholders(&clean(i)))
+}
+
+fn match_endpoints(call_path: &str, method: &str, endpoints: &[(usize, &Endpoint)]) -> Vec<usize> {
+    let cs: Vec<&str> = call_path.split('/').filter(|s| !s.is_empty()).collect();
+    let (mut best, mut out) = ((0, 0), Vec::new());
+    for &(i, e) in endpoints {
+        if !(method.is_empty() || e.method.is_empty() || e.method == method) || !e.path.starts_with('/') {
+            continue;
+        }
+        let norm = placeholders(&e.path);
+        let es: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+        if es.len() > cs.len() {
+            continue;
+        }
+        // The endpoint path must be the ending of the call path. A placeholder takes any
+        // segment, a literal only its twin, and at least one literal must agree.
+        let mut lit = 0;
+        let ok = es.iter().zip(&cs[cs.len() - es.len()..]).all(|(a, b)| {
+            if *a == ":p" {
+                true
+            } else {
+                lit += 1;
+                a == b
+            }
+        });
+        if !ok || lit == 0 {
+            continue;
+        }
+        let key = (es.len(), lit);
+        if key > best {
+            (best, out) = (key, vec![i]);
+        } else if key == best {
+            out.push(i);
+        }
+    }
+    out
+}
+
+type N<'a> = Node<'a, StrDoc<SupportLang>>;
+
+fn is_class(n: &N) -> bool {
+    let k = n.kind();
+    k.ends_with("class_declaration") || k == "class" || k == "class_definition"
+}
+
+// A decorator written before `export class` hangs off the export, not the class.
+fn class_key(n: &N) -> Option<usize> {
+    for a in n.ancestors() {
+        if is_class(&a) {
+            return Some(a.range().start);
+        }
+        if a.kind() == "export_statement" {
+            if let Some(d) = a.field("declaration").filter(is_class) {
+                return Some(d.range().start);
+            }
+        }
+    }
+    None
+}
+
+fn fn_name(n: &N) -> Option<String> {
+    match &*n.kind() {
+        "function_declaration" | "method_definition" | "method_declaration" | "function_definition" => {
+            n.field("name").map(|x| x.text().to_string())
+        }
+        "arrow_function" => n
+            .parent()
+            .filter(|p| p.kind() == "variable_declarator")
+            .and_then(|p| p.field("name"))
+            .map(|x| x.text().to_string()),
+        _ => None,
+    }
+}
+
+// String values of object literals and enums, under dotted names (`TOPICS.ORDER_PAID`).
+fn consts(v: &N, name: String, out: &mut Vec<(String, String)>) {
+    let inner;
+    let v = if matches!(&*v.kind(), "as_expression" | "satisfies_expression") {
+        match v.child(0) {
+            Some(c) => {
+                inner = c;
+                &inner
+            }
+            None => return,
+        }
+    } else {
+        v
+    };
+    match &*v.kind() {
+        "string" | "template_string" => {
+            let t = v.text();
+            if let Some(s) = unquote(&t).filter(|s| !s.contains("${")) {
+                out.push((name, s.to_string()));
+            }
+        }
+        "object" => {
+            for p in v.children().filter(|c| c.kind() == "pair") {
+                if let (Some(k), Some(val)) = (p.field("key"), p.field("value")) {
+                    let kt = k.text();
+                    consts(&val, format!("{name}.{}", unquote(&kt).unwrap_or(&kt)), out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+struct Hit {
+    kind: Kind,
+    user: bool,
+    range: (usize, usize),
+    line: u32,
+    class: Option<usize>,
+    func: Option<String>,
+    path: String,
+    method: String,
+    // The topic, or the variable of a target.
+    name: String,
+}
+
+// Endpoints and events keep the text as written, constants are resolved once every file is read.
+#[derive(Default)]
+struct Facts {
+    endpoints: Vec<(String, Endpoint)>,
+    calls: Vec<RawCall>,
+    events: Vec<Event>,
+    functions: Vec<Function>,
+    consts: Vec<(String, String, String)>,
+    unresolved: BTreeMap<String, u32>,
+    skipped: u32,
+}
+
+fn pair_method(call: &N) -> Option<String> {
+    call.dfs().find_map(|x| {
+        if x.kind() != "pair" {
+            return None;
+        }
+        let k = x.field("key")?.text();
+        if unquote(&k).unwrap_or(&k) != "method" {
+            return None;
+        }
+        unquote(&x.field("value")?.text()).map(String::from)
+    })
+}
+
+// The one variable a call talks to: the narrowest scope with exactly one distinct variable wins.
+fn target_of(call: &Hit, hits: &[Hit]) -> Option<String> {
+    let in_class = |t: &Hit| call.class.is_some() && t.class == call.class;
+    let inside = |t: &Hit| t.range.0 >= call.range.0 && t.range.1 <= call.range.1;
+    let scopes: [&dyn Fn(&Hit) -> bool; 5] =
+        [&inside, &|t| in_class(t) && t.user, &|t| in_class(t) && !t.user, &|t| t.user, &|_| true];
+    for scope in scopes {
+        let names: BTreeSet<&str> =
+            hits.iter().filter(|t| t.kind == Kind::Target && scope(t)).map(|t| t.name.as_str()).collect();
+        if names.len() == 1 {
+            return names.into_iter().next().map(String::from);
+        }
+    }
+    None
+}
+
+fn scan_file(src: &str, li: usize, rules: &[Rule], project: &str, rel: &str) -> Facts {
+    let doc = LANGS[li].ast_grep(src);
+    let root = doc.root();
+    let mut hits: Vec<Hit> = Vec::new();
+    let mut seen = HashSet::new();
+    for r in rules.iter().filter(|r| src.contains(&r.needle)) {
+        for p in &r.pats {
+            for m in root.find_all(p) {
+                let n = m.get_node();
+                let range = (n.range().start, n.range().end);
+                if seen.contains(&(r.kind as u8, range)) {
+                    continue;
+                }
+                let env = m.get_env();
+                let var = |k: &str| env.get_match(k).map(|x| x.text().to_string()).unwrap_or_default();
+                let path = var("PATH");
+                let name = if r.kind == Kind::Target { var("TARGET") } else { var("TOPIC") };
+                let name = unquote(&name).map(String::from).unwrap_or(name);
+                let ok = match r.filter {
+                    Filter::None => true,
+                    Filter::Env => ["_URL", "_HOST", "_ENDPOINT"].iter().any(|s| name.contains(s)),
+                    Filter::Route => {
+                        let recv = var("APP").rsplit('.').next().unwrap_or("").to_lowercase();
+                        let args = n.field("arguments").map_or(0, |a| a.named_children().filter(|c| c.kind() != "comment").count());
+                        ["app", "router", "server", "fastify"].iter().any(|s| recv.ends_with(s))
+                            && unquote(&path).is_some_and(|p| p.starts_with('/'))
+                            && args >= 2
+                    }
+                };
+                if !ok {
+                    continue;
+                }
+                seen.insert((r.kind as u8, range));
+                let mut method = var("METHOD");
+                method = if method.is_empty() { r.method.clone().unwrap_or_default() } else { unquote(&method).unwrap_or(&method).to_string() };
+                if method.is_empty() && r.kind == Kind::Call {
+                    method = pair_method(n).unwrap_or_default();
+                }
+                hits.push(Hit {
+                    kind: r.kind,
+                    user: r.user,
+                    range,
+                    line: n.start_pos().line() as u32 + 1,
+                    class: class_key(n),
+                    func: n.ancestors().find_map(|a| fn_name(&a)),
+                    path,
+                    method: method.to_uppercase(),
+                    name,
+                });
+            }
+        }
+    }
+    let mut f = Facts::default();
+    let loc = |h: &Hit| Loc { project: project.into(), file: rel.into(), line: h.line, function: h.func.clone() };
+    for h in &hits {
+        match h.kind {
+            Kind::Endpoint => {
+                let prefix = hits
+                    .iter()
+                    .find(|p| p.kind == Kind::Prefix && h.class.is_some() && p.class == h.class)
+                    .map(|p| p.path.clone())
+                    .unwrap_or_default();
+                f.endpoints.push((prefix, Endpoint { method: h.method.clone(), path: h.path.clone(), loc: loc(h) }));
+            }
+            Kind::Publish | Kind::Subscribe => f.events.push(Event { kind: h.kind, topic: h.name.clone(), loc: loc(h) }),
+            Kind::Call => match target_of(h, &hits) {
+                Some(target) => {
+                    f.calls.push(RawCall { method: h.method.clone(), path: h.path.clone(), target, loc: loc(h) })
+                }
+                None => *f.unresolved.entry(project.into()).or_default() += 1,
+            },
+            Kind::Prefix | Kind::Target => {}
+        }
+    }
+    for n in root.dfs() {
+        if let Some(name) = fn_name(&n) {
+            let loc = Loc { project: project.into(), file: rel.into(), line: n.start_pos().line() as u32 + 1, function: None };
+            f.functions.push(Function { name, loc });
+        }
+        let mut found = Vec::new();
+        match &*n.kind() {
+            "variable_declarator" => {
+                if let (Some(nm), Some(v)) = (n.field("name").filter(|x| x.kind() == "identifier"), n.field("value")) {
+                    consts(&v, nm.text().to_string(), &mut found);
+                }
+            }
+            "enum_declaration" => {
+                let name = n.field("name").map(|x| x.text().to_string()).unwrap_or_default();
+                for c in n.field("body").into_iter().flat_map(|b| b.children().collect::<Vec<_>>()) {
+                    if let (Some(k), Some(v)) = (c.field("name"), c.field("value")) {
+                        consts(&v, format!("{name}.{}", k.text()), &mut found);
+                    }
+                }
+            }
+            _ => {}
+        }
+        f.consts.extend(found.into_iter().map(|(k, v)| (k, project.to_string(), v)));
+    }
+    f
+}
+
+// Value of a constant such as `TOPICS.ORDER_PAID`, given as `ORDER_PAID` or in full: the same
+// project first, then the whole folder. Only one distinct value counts.
+fn lookup(consts: &[(String, String, String)], raw: &str, project: &str) -> Option<String> {
+    // ponytail: a lone lowercase word is a local variable, not a constant; camelCase constants stay unresolved.
+    if !(raw.contains('.') || raw.starts_with(|c: char| c.is_ascii_uppercase()))
+        || !raw.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '$'))
+    {
+        return None;
+    }
+    let suffix = format!(".{raw}");
+    let values = |own: bool| -> BTreeSet<&str> {
+        consts
+            .iter()
+            .filter(|(n, p, _)| (!own || p == project) && (n == raw || n.ends_with(&suffix)))
+            .map(|(_, _, v)| v.as_str())
+            .collect()
+    };
+    let mut set = values(true);
+    if set.is_empty() {
+        set = values(false);
+    }
+    (set.len() == 1).then(|| set.into_iter().next().unwrap().to_string())
+}
+
+fn skip_dir(name: &str) -> bool {
+    SKIP_DIRS.contains(&name) || matches!(name, "test" | "tests" | "__tests__")
+}
+
+fn skip_file(name: &str) -> bool {
+    [".d.ts", ".d.mts", ".d.cts"].iter().any(|s| name.ends_with(s))
+        || [".test.", ".spec.", ".min."].iter().any(|s| name.contains(s))
+}
+
+fn join_paths(prefix: &str, path: &str) -> String {
+    let j = if prefix.is_empty() {
+        path.to_string()
+    } else if path.is_empty() {
+        prefix.to_string()
+    } else {
+        format!("{}/{}", prefix.trim_end_matches('/'), path.trim_start_matches('/'))
+    };
+    let t = j.trim_end_matches('/');
+    if t.is_empty() { "/".into() } else { t.into() }
+}
+
+fn by_loc(l: &Loc) -> (&str, &str, u32) {
+    (&l.project, &l.file, l.line)
+}
+
+pub fn extract(root: &Path, mapping: &Mapping) -> Result<Extracted, String> {
+    let is_project = |n: &String| {
+        let dir = root.join(n);
+        !mapping.ignore.contains(n) && !dir.join(".git").is_file() && MANIFESTS.iter().any(|m| dir.join(m).is_file())
+    };
+    let mut projects: Vec<String> = std::fs::read_dir(root)
+        .map_err(|e| format!("Could not read '{}': {e}", root.display()))?
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(is_project)
+        .collect();
+    projects.sort();
+    if projects.is_empty() {
+        return Err("No projects found here. Pick the folder that contains your repos.".into());
+    }
+    let mut pattern_errors = Vec::new();
+    let rules = build_rules(mapping, &mut pattern_errors);
+
+    let mut skipped_files = 0;
+    let mut files: Vec<(usize, PathBuf, usize)> = Vec::new();
+    for (pi, name) in projects.iter().enumerate() {
+        // Hidden files are skipped by default, so `.env*` is never opened. The skipped folder
+        // names apply below the project folder only.
+        let walk = WalkBuilder::new(root.join(name))
+            .require_git(false)
+            .parents(false)
+            .filter_entry(|e| {
+                e.depth() == 0 || !e.file_type().is_some_and(|t| t.is_dir()) || !skip_dir(&e.file_name().to_string_lossy())
+            })
+            .build();
+        for e in walk.flatten() {
+            let fname = e.file_name().to_string_lossy().into_owned();
+            let li = e.path().extension().and_then(|x| x.to_str()).and_then(lang_index);
+            let Some(li) = li.filter(|_| e.file_type().is_some_and(|t| t.is_file()) && !skip_file(&fname)) else {
+                continue;
+            };
+            match e.metadata() {
+                Ok(m) if m.len() <= MAX_FILE_BYTES => files.push((pi, e.into_path(), li)),
+                _ => skipped_files += 1,
+            }
+        }
+    }
+
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(files.len().max(1));
+    let mut done: Vec<(usize, Facts)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut out = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((pi, path, li)) = files.get(i) else { break };
+                        let dir = root.join(&projects[*pi]);
+                        let rel = path.strip_prefix(&dir).unwrap_or(path).to_string_lossy().replace('\\', "/");
+                        let facts = match std::fs::read_to_string(path) {
+                            Ok(src) => scan_file(&src, *li, &rules[*li], &projects[*pi], &rel),
+                            Err(_) => Facts { skipped: 1, ..Default::default() },
+                        };
+                        out.push((i, facts));
+                    }
+                    out
+                })
+            })
+            .collect();
+        handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+
+    let mut all = Facts::default();
+    for (_, f) in done {
+        all.endpoints.extend(f.endpoints);
+        all.calls.extend(f.calls);
+        all.events.extend(f.events);
+        all.functions.extend(f.functions);
+        all.consts.extend(f.consts);
+        all.skipped += f.skipped;
+        for (k, v) in f.unresolved {
+            *all.unresolved.entry(k).or_default() += v;
+        }
+    }
+
+    let value = |raw: &str, project: &str| unquote(raw).map(String::from).or_else(|| lookup(&all.consts, raw, project));
+    let path_of = |raw: &str, project: &str| value(raw, project).map(|v| clean(&v)).unwrap_or_else(|| raw.to_string());
+    let mut endpoints: Vec<Endpoint> = all
+        .endpoints
+        .iter()
+        .map(|(prefix, e)| {
+            let p = &e.loc.project;
+            Endpoint { path: join_paths(&path_of(prefix, p), &path_of(&e.path, p)), ..e.clone() }
+        })
+        .collect();
+    let mut calls: Vec<RawCall> =
+        all.calls.iter().map(|c| RawCall { path: path_of(&c.path, &c.loc.project), ..c.clone() }).collect();
+    let mut events: Vec<Event> = all
+        .events
+        .iter()
+        .map(|e| Event { topic: value(&e.topic, &e.loc.project).unwrap_or_else(|| e.topic.clone()), ..e.clone() })
+        .collect();
+    let mut functions = all.functions;
+    endpoints.sort_by(|a, b| by_loc(&a.loc).cmp(&by_loc(&b.loc)));
+    calls.sort_by(|a, b| by_loc(&a.loc).cmp(&by_loc(&b.loc)));
+    events.sort_by(|a, b| by_loc(&a.loc).cmp(&by_loc(&b.loc)));
+    functions.sort_by(|a, b| by_loc(&a.loc).cmp(&by_loc(&b.loc)));
+    Ok(Extracted {
+        root: root.to_string_lossy().into_owned(),
+        scanned_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64),
+        projects,
+        endpoints,
+        calls,
+        events,
+        functions,
+        unresolved_calls: all.unresolved,
+        skipped_files: skipped_files + all.skipped,
+        pattern_errors,
+    })
+}
+
+// A variable like `NEXT_PUBLIC_ORDERS_API_URL` names the project `orders`.
+fn guess_project<'a>(var: &str, projects: &'a [String]) -> Option<&'a str> {
+    let mut v = var.to_uppercase();
+    for p in ["NEXT_PUBLIC_", "VITE_", "REACT_APP_", "PUBLIC_"] {
+        if let Some(r) = v.strip_prefix(p) {
+            v = r.to_string();
+            break;
+        }
+    }
+    while let Some(r) = ["_URL", "_HOST", "_ENDPOINT", "_BASE", "_API"].iter().find_map(|s| v.strip_suffix(s)) {
+        v = r.to_string();
+    }
+    let key = v.to_lowercase().replace('_', "-");
+    projects.iter().map(String::as_str).find(|p| p.to_lowercase().replace('_', "-") == key)
+}
+
+pub fn resolve(ex: &Extracted, mf: &MappingFile) -> ServiceMap {
+    let names = &mf.mapping.names;
+    // None means the user ignored this variable.
+    let node_of = |var: &str| -> Option<String> {
+        let unmapped = || format!("var:{var}");
+        match names.get(var).map(String::as_str) {
+            Some("ignore") => None,
+            Some(n) if n.starts_with("external:") => Some(n.into()),
+            Some(n) if ex.projects.iter().any(|p| p == n) => Some(n.into()),
+            // An explicit name that points nowhere stays visible instead of falling back.
+            Some(_) => Some(unmapped()),
+            None => Some(guess_project(var, &ex.projects).map_or_else(unmapped, String::from)),
+        }
+    };
+    let mut edges: BTreeMap<(String, String, &str), (u32, Option<String>)> = BTreeMap::new();
+    let mut unmapped: BTreeMap<String, (u32, BTreeSet<String>)> = BTreeMap::new();
+    let mut calls = Vec::new();
+    for c in &ex.calls {
+        let Some(to) = node_of(&c.target) else { continue };
+        let endpoints = if c.path.starts_with('/') && ex.projects.contains(&to) {
+            let own: Vec<(usize, &Endpoint)> = ex.endpoints.iter().enumerate().filter(|(_, e)| e.loc.project == to).collect();
+            match_endpoints(&placeholders(&c.path), &c.method, &own)
+        } else {
+            Vec::new()
+        };
+        if let Some(var) = to.strip_prefix("var:") {
+            let u = unmapped.entry(var.to_string()).or_default();
+            u.0 += 1;
+            u.1.insert(c.loc.project.clone());
+        }
+        // ponytail: a project calling itself draws no arrow, the call itself stays listed.
+        if c.loc.project != to {
+            edges.entry((c.loc.project.clone(), to.clone(), "http")).or_default().0 += 1;
+        }
+        calls.push(Call { method: c.method.clone(), path: c.path.clone(), to, endpoints, loc: c.loc.clone() });
+    }
+    let mut topics: BTreeMap<&str, (BTreeSet<&str>, BTreeSet<&str>)> = BTreeMap::new();
+    for e in &ex.events {
+        let t = topics.entry(&e.topic).or_default();
+        let side = if e.kind == Kind::Publish { &mut t.0 } else { &mut t.1 };
+        side.insert(&e.loc.project);
+    }
+    for (publishers, subscribers) in topics.values() {
+        for p in publishers {
+            for s in subscribers.iter().filter(|s| *s != p) {
+                edges.entry((p.to_string(), s.to_string(), "event")).or_default().0 += 1;
+            }
+        }
+    }
+    for l in &mf.mapping.links {
+        edges.insert((l.from.clone(), l.to.clone(), "manual"), (1, l.note.clone()));
+    }
+    ServiceMap {
+        root: ex.root.clone(),
+        scanned_at: ex.scanned_at,
+        projects: ex.projects.clone(),
+        endpoints: ex.endpoints.clone(),
+        calls,
+        events: ex.events.clone(),
+        functions: ex.functions.clone(),
+        edges: edges
+            .into_iter()
+            .map(|((from, to, kind), (count, note))| Edge { from, to, kind: kind.into(), count, note })
+            .collect(),
+        unmapped: unmapped
+            .into_iter()
+            .map(|(name, (calls, projects))| Unmapped { name, calls, projects: projects.into_iter().collect() })
+            .collect(),
+        unresolved_calls: ex.unresolved_calls.clone(),
+        skipped_files: ex.skipped_files,
+        pattern_errors: ex.pattern_errors.clone(),
+        mapping_error: mf.error.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ast_grep_language::LanguageExt;
 
     fn tmp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("pan-smap-{name}-{}", std::process::id()));
@@ -233,5 +1035,339 @@ mod tests {
         let again = load_mapping(&dir);
         assert_eq!(again.mapping.extra.get("team"), Some(&Value::String("a".into())));
         assert_eq!(again.mapping.ignore, vec!["x".to_string()]);
+    }
+
+    #[test]
+    fn var_must_be_whole() {
+        for bad in ["f($PATHS)", "f($PATH_X)", "f($$$PATH)"] {
+            let e = compile(&rule(Kind::Endpoint, bad), SupportLang::TypeScript).unwrap_err();
+            assert_eq!(e, "An endpoint pattern needs $PATH", "{bad}");
+        }
+    }
+
+    // ---- extract and resolve ----
+
+    fn put(dir: &Path, rel: &str, body: &str) {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    }
+
+    fn proj(dir: &Path, name: &str, files: &[(&str, &str)]) {
+        put(dir, &format!("{name}/package.json"), "{}");
+        for (rel, body) in files {
+            put(dir, &format!("{name}/{rel}"), body);
+        }
+    }
+
+    fn user(kind: Kind, pattern: &str, lang: Lang) -> PatternRule {
+        PatternRule { kind, pattern: pattern.into(), lang, method: None }
+    }
+
+    fn spec_mapping() -> Mapping {
+        Mapping {
+            patterns: vec![
+                rule(Kind::Prefix, "super({ path: $PATH, $$$ })"),
+                rule(Kind::Endpoint, "this.addRoute($METHOD, $PATH, $$$)"),
+                rule(Kind::Target, "super(process.env.$TARGET, $$$)"),
+                rule(Kind::Call, "this.call($PATH, $$$)"),
+                rule(Kind::Publish, "this.event.publishMessage(TOPICS.$TOPIC, $$$)"),
+                rule(Kind::Subscribe, "super({ topic: TOPICS.$TOPIC, $$$ })"),
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn file(mapping: Mapping) -> MappingFile {
+        MappingFile { mapping, hash: None, error: None }
+    }
+
+    const ORDERS_TS: &str = r#"
+class OrderController extends Base {
+  constructor() {
+    super({ path: ROUTES.INTERNAL });
+    this.addRoute('get', '/order/:id', this.one);
+  }
+}
+class CustomersClient extends Client {
+  constructor() { super(String(process.env.CUSTOMERS_URL)); }
+  getCustomer(id: string) {
+    return this.call(`/v1/internal/customer/${id}?full=1`, {}, { method: 'GET' });
+  }
+}
+class PaymentsClient extends Client {
+  constructor() { super(process.env.PAYMENTS_BASE_URL); }
+  charge() { return this.call('/charge'); }
+}
+class OrderService {
+  paid(payload: unknown) { this.event.publishMessage(TOPICS.ORDER_PAID, payload); }
+}
+"#;
+
+    fn three_projects(name: &str) -> PathBuf {
+        let dir = tmp(name);
+        proj(&dir, "orders", &[
+            ("src/routes.ts", "export const ROUTES = { INTERNAL: '/internal' };"),
+            ("src/order.ts", ORDERS_TS),
+        ]);
+        std::fs::write(dir.join("orders/src/bad.ts"), [0xff, 0xfe, 0x00]).unwrap();
+        put(&dir, "orders/.env", "SECRET_URL=http://secret");
+        proj(&dir, "customers", &[(
+            "src/c.ts",
+            "class C extends Base { constructor() { super({ path: '/internal' }); this.addRoute('get', '/customer/:id', this.one); } }",
+        )]);
+        proj(&dir, "notifications", &[(
+            "src/n.ts",
+            "class N extends Sub { constructor() { super({ topic: TOPICS.ORDER_PAID }); } }",
+        )]);
+        proj(&dir, "orders-copy", &[("src/order.ts", ORDERS_TS)]);
+        put(&dir, "orders-copy/.git", "gitdir: elsewhere");
+        dir
+    }
+
+    fn edge(from: &str, to: &str, kind: &str, count: u32) -> Edge {
+        Edge { from: from.into(), to: to.into(), kind: kind.into(), count, note: None }
+    }
+
+    fn eps(list: &[(&str, &str)]) -> Vec<Endpoint> {
+        list.iter()
+            .map(|(m, p)| Endpoint {
+                method: m.to_string(),
+                path: p.to_string(),
+                loc: Loc { project: "p".into(), file: "f".into(), line: 1, function: None },
+            })
+            .collect()
+    }
+
+    fn matched(list: &[(&str, &str)], path: &str, method: &str) -> Vec<usize> {
+        let e = eps(list);
+        let refs: Vec<(usize, &Endpoint)> = e.iter().enumerate().collect();
+        match_endpoints(path, method, &refs)
+    }
+
+    #[test]
+    fn normalizes_paths() {
+        assert_eq!(normalize_path("`/v1/order/${id}?a=1`").as_deref(), Some("/v1/order/:p"));
+        assert_eq!(normalize_path("`${process.env.CART_URL}/v1/cart/${id}`").as_deref(), Some("/v1/cart/:p"));
+        assert_eq!(normalize_path("'/order/:id/'").as_deref(), Some("/order/:p"));
+        assert_eq!(normalize_path("buildPath(id)"), None);
+    }
+
+    #[test]
+    fn longest_ending_wins() {
+        let l = [("", "/order/:id"), ("", "/internal/order/:id")];
+        assert_eq!(matched(&l, "/v1/internal/order/:p", ""), vec![1]);
+    }
+
+    #[test]
+    fn method_breaks_ties() {
+        let l = [("GET", "/a/:id"), ("POST", "/a/:id")];
+        assert_eq!(matched(&l, "/a/:p", "GET"), vec![0]);
+    }
+
+    #[test]
+    fn ambiguous_lists_all() {
+        let l = [("", "/a/:id"), ("", "/a/:id")];
+        assert_eq!(matched(&l, "/a/:p", ""), vec![0, 1]);
+    }
+
+    #[test]
+    fn catch_all_never_matches() {
+        let l = [("", "/:id"), ("", "/")];
+        assert!(matched(&l, "/a/:p", "").is_empty());
+    }
+
+    #[test]
+    fn literal_beats_placeholder() {
+        let l = [("", "/cards/:id"), ("", "/cards/list")];
+        assert_eq!(matched(&l, "/cards/list", ""), vec![1]);
+    }
+
+    #[test]
+    fn maps_three_projects() {
+        let dir = three_projects("three");
+        let ex = extract(&dir, &spec_mapping()).unwrap();
+        assert_eq!(ex.projects, vec!["customers", "notifications", "orders"]);
+        assert_eq!(ex.skipped_files, 1);
+        let map = resolve(&ex, &file(spec_mapping()));
+        assert_eq!(
+            map.edges,
+            vec![
+                edge("orders", "customers", "http", 1),
+                edge("orders", "notifications", "event", 1),
+                edge("orders", "var:PAYMENTS_BASE_URL", "http", 1),
+            ]
+        );
+        let call = map.calls.iter().find(|c| c.to == "customers").unwrap();
+        assert_eq!(call.method, "GET");
+        assert_eq!(call.loc.function.as_deref(), Some("getCustomer"));
+        let linked: Vec<_> = call.endpoints.iter().map(|&i| (&map.endpoints[i].method[..], &map.endpoints[i].path[..])).collect();
+        assert_eq!(linked, vec![("GET", "/internal/customer/:id")]);
+        assert_eq!(map.unmapped.len(), 1);
+        assert_eq!(map.unmapped[0].name, "PAYMENTS_BASE_URL");
+        assert!(!serde_json::to_string(&map).unwrap().contains("SECRET_URL"));
+        // Two scans of the same code are the same.
+        let again = extract(&dir, &spec_mapping()).unwrap();
+        assert_eq!(Extracted { scanned_at: 0, ..ex }, Extracted { scanned_at: 0, ..again });
+    }
+
+    #[test]
+    fn resolve_applies_names_and_links() {
+        let dir = three_projects("resolve");
+        let ex = extract(&dir, &spec_mapping()).unwrap();
+        let with = |names: &[(&str, &str)], links: Vec<ManualLink>| {
+            let mut m = spec_mapping();
+            m.names = names.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+            m.links = links;
+            resolve(&ex, &file(m))
+        };
+        let m = with(&[("PAYMENTS_BASE_URL", "external:Payments")], vec![]);
+        assert!(m.unmapped.is_empty());
+        assert!(m.edges.contains(&edge("orders", "external:Payments", "http", 1)));
+        let m = with(&[("PAYMENTS_BASE_URL", "ignore")], vec![]);
+        assert!(m.edges.iter().all(|e| !e.to.contains("PAYMENTS") && !e.to.contains("Payments")));
+        let m = with(&[("PAYMENTS_BASE_URL", "nowhere")], vec![]);
+        assert_eq!(m.unmapped.len(), 1);
+        let link = ManualLink { from: "customers".into(), to: "orders".into(), note: Some("proxy".into()) };
+        let m = with(&[], vec![link]);
+        assert!(m.edges.contains(&Edge {
+            from: "customers".into(),
+            to: "orders".into(),
+            kind: "manual".into(),
+            count: 1,
+            note: Some("proxy".into()),
+        }));
+    }
+
+    #[test]
+    fn env_names_find_projects() {
+        let dir = tmp("envnames");
+        proj(&dir, "orders", &[("a.ts", "export const x = 1;")]);
+        let calls = ["NEXT_PUBLIC_ORDERS_API_URL", "VITE_ORDERS_URL", "ORDERS_HOST"].map(|t| RawCall {
+            method: "".into(),
+            path: "/x".into(),
+            target: t.into(),
+            loc: Loc { project: "web-dashboard".into(), file: "a.ts".into(), line: 1, function: None },
+        });
+        let mut ex = extract(&dir, &Mapping::default()).unwrap();
+        ex.calls = calls.to_vec();
+        let map = resolve(&ex, &file(Mapping::default()));
+        assert_eq!(map.edges, vec![edge("web-dashboard", "orders", "http", 3)]);
+    }
+
+    #[test]
+    fn no_projects_is_an_error() {
+        let dir = tmp("empty");
+        let e = extract(&dir, &Mapping::default()).unwrap_err();
+        assert_eq!(e, "No projects found here. Pick the folder that contains your repos.");
+    }
+
+    #[test]
+    fn builtin_routes() {
+        let dir = tmp("routes");
+        proj(&dir, "api", &[(
+            "src/a.ts",
+            r#"
+app.get('/health', h);
+userRouter.post('/users', h);
+cache.get('/x', y);
+map.get('x');
+app.get('/only-one-arg');
+@Controller('users')
+export class UsersController {
+  @Get(':id') one() {}
+  @Post() make() {}
+}
+"#,
+        )]);
+        let ex = extract(&dir, &Mapping::default()).unwrap();
+        let mut got: Vec<_> = ex.endpoints.iter().map(|e| format!("{} {}", e.method, e.path)).collect();
+        got.sort();
+        assert_eq!(got, vec!["GET /health", "GET /users/:id", "POST /users", "POST /users"]);
+    }
+
+    #[test]
+    fn builtin_calls() {
+        let dir = tmp("calls");
+        proj(&dir, "orders", &[("a.ts", "export const x = 1;")]);
+        proj(&dir, "web-dashboard", &[
+            ("a.ts", "async function f(id) { return fetch(`${process.env.ORDERS_URL}/v1/order/${id}`, { method: 'POST' }); }"),
+            ("b.ts", "export const g = () => axios.get('/x');"),
+        ]);
+        let ex = extract(&dir, &Mapping::default()).unwrap();
+        assert_eq!(ex.calls.len(), 1);
+        let c = &ex.calls[0];
+        assert_eq!((c.method.as_str(), c.target.as_str(), c.loc.project.as_str()), ("POST", "ORDERS_URL", "web-dashboard"));
+        assert_eq!(ex.unresolved_calls.get("web-dashboard"), Some(&1));
+        let map = resolve(&ex, &file(Mapping::default()));
+        assert_eq!(map.calls[0].to, "orders");
+    }
+
+    #[test]
+    fn two_clients_one_file() {
+        let dir = tmp("twoclients");
+        proj(&dir, "orders", &[("a.ts", "export const x = 1;")]);
+        proj(&dir, "customers", &[("a.ts", "export const x = 1;")]);
+        proj(&dir, "web-dashboard", &[(
+            "a.ts",
+            r#"
+class A extends Client {
+  constructor() { super(String(process.env.CUSTOMERS_URL)); }
+  one() { return this.call('/a'); }
+}
+class B extends Client {
+  constructor() { super(process.env.ORDERS_URL); }
+  two() { return this.call('/b'); }
+}
+"#,
+        )]);
+        let m = Mapping {
+            patterns: vec![
+                rule(Kind::Target, "super(process.env.$TARGET, $$$)"),
+                rule(Kind::Call, "this.call($PATH, $$$)"),
+            ],
+            ..Default::default()
+        };
+        let ex = extract(&dir, &m).unwrap();
+        let by_path = |p: &str| ex.calls.iter().find(|c| c.path == p).unwrap().target.clone();
+        assert_eq!(by_path("/a"), "CUSTOMERS_URL");
+        assert_eq!(by_path("/b"), "ORDERS_URL");
+    }
+
+    #[test]
+    fn go_and_python() {
+        let dir = tmp("gopy");
+        proj(&dir, "orders", &[("a.ts", "export const x = 1;")]);
+        put(&dir, "svc-go/go.mod", "module x");
+        put(&dir, "svc-go/a.go", "package main\nfunc (s *Svc) Load() {\n\tu := os.Getenv(\"ORDERS_URL\")\n\tcallOrder(\"/x\")\n}\n");
+        put(&dir, "svc-py/pyproject.toml", "");
+        put(&dir, "svc-py/a.py", "def load():\n    u = os.getenv(\"ORDERS_URL\")\n    call_order(\"/y\")\n    v = os.environ[\"ORDERS_URL\"]\n");
+        let m = Mapping {
+            patterns: vec![
+                user(Kind::Call, "callOrder($PATH)", Lang::Go),
+                user(Kind::Call, "call_order($PATH)", Lang::Python),
+            ],
+            ..Default::default()
+        };
+        let ex = extract(&dir, &m).unwrap();
+        assert!(ex.pattern_errors.is_empty(), "{:?}", ex.pattern_errors);
+        let names: Vec<_> = ex.functions.iter().map(|f| f.name.as_str()).collect();
+        assert!(names.contains(&"Load") && names.contains(&"load"), "{names:?}");
+        let got: Vec<_> = ex.calls.iter().map(|c| (c.loc.project.as_str(), c.path.as_str(), c.target.as_str())).collect();
+        assert_eq!(got, vec![("svc-go", "/x", "ORDERS_URL"), ("svc-py", "/y", "ORDERS_URL")]);
+    }
+
+    #[test]
+    fn constant_from_shared_package() {
+        let dir = tmp("consts");
+        let publish = "class S { go() { this.event.publishMessage(TOPICS.ORDER_PAID, 1); } }";
+        proj(&dir, "orders", &[("a.ts", publish)]);
+        proj(&dir, "shared", &[("t.ts", "export const TOPICS = { ORDER_PAID: 'order.paid' } as const;")]);
+        let m = spec_mapping();
+        let ex = extract(&dir, &m).unwrap();
+        assert_eq!(ex.events[0].topic, "order.paid");
+        proj(&dir, "other", &[("t.ts", "export enum TOPICS { ORDER_PAID = 'something.else' }")]);
+        let ex = extract(&dir, &m).unwrap();
+        assert_eq!(ex.events[0].topic, "ORDER_PAID");
     }
 }

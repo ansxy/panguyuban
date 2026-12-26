@@ -15,7 +15,7 @@ const MAX_PREVIEW_BYTES: u64 = 512 * 1024;
 /// Limits for project knowledge base markdown indexing.
 const MAX_KNOWLEDGE_DEPTH: usize = 5;
 const MAX_KNOWLEDGE_DOCS: usize = 250;
-const SKIP_DIRS: &[&str] = &[
+pub(crate) const SKIP_DIRS: &[&str] = &[
     ".git",
     "node_modules",
     "target",
