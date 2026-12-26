@@ -2,7 +2,8 @@ import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from "r
 import cytoscape from "cytoscape";
 import { pickLocalPath, serviceMapLoad, serviceMapOpen, serviceMapScan } from "./api";
 import { shortPath } from "./Agents";
-import { related, searchMap, spread, visibleEdges, type Hit, type Selection, type ServiceMap } from "./service_map_logic";
+import { MappingAlert, MappingPanel, UnmappedRow, useMapping } from "./ServiceMapMapping";
+import { related, searchMap, spread, visibleEdges, type Hit, type Selection, type ServiceMap, type Unmapped } from "./service_map_logic";
 import { tokenColor } from "./theme";
 
 const ROOT_KEY = "panguyuban.serviceMap.root";
@@ -130,6 +131,7 @@ export function ServiceMapView() {
   const deferredQuery = useDeferredValue(query);
   const [show, setShow] = useState({ http: true, events: true });
   const [sel, setSel] = useState<Selection | null>(null);
+  const [mappingOpen, setMappingOpen] = useState(false);
   // Bumped whenever the folder changes: a result from an older run is dropped and cannot touch the busy state.
   const gen = useRef(0);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -171,13 +173,19 @@ export function ServiceMapView() {
     if (next) replaceMap(next);
   }
 
-  // Task 5 calls this after a mapping change: the cache is resolved with the current mapping.
-  async function reload() {
+  // After a mapping change: what was read is kept and combined with the new mapping, unless the change
+  // affects what is read.
+  async function mappingChanged(rescan: boolean) {
     if (!root) return;
-    const next = await run(() => serviceMapLoad(root));
+    if (rescan) return scan();
+    const g = gen.current;
+    setLoading(true);
+    const next = await run(async () => (await serviceMapLoad(root)) ?? serviceMapScan(root));
+    if (gen.current !== g) return;
+    setLoading(false);
     if (next) replaceMap(next);
   }
-  void reload;
+  const store = useMapping(root, map, (rescan) => void mappingChanged(rescan));
 
   useEffect(() => {
     gen.current++;
@@ -353,6 +361,7 @@ export function ServiceMapView() {
 
   function details(s: Selection) {
     const note = s.kind === "edge" && s.edgeKind === "manual" ? map?.edges.find((e) => e.from === s.from && e.to === s.to && e.kind === "manual")?.note : null;
+    const unmapped = s.kind === "project" ? map?.unmapped.find((u) => `var:${u.name}` === s.name) : undefined;
     const rows = detail?.rows ?? [];
     const order = [...new Set(rows.map((r) => r.group))];
     return (
@@ -364,6 +373,7 @@ export function ServiceMapView() {
           </button>
         </div>
         {s.kind === "edge" && s.edgeKind === "manual" && <p className="sm-muted">{note ? `Manual link: ${note}` : "Manual link"}</p>}
+        {unmapped && unmappedRow(unmapped)}
         {rows.length === 0 && s.kind !== "edge" && <p className="sm-muted">Nothing found for this.</p>}
         {order.map((g) => (
           <section key={g} aria-label={g}>
@@ -389,6 +399,8 @@ export function ServiceMapView() {
   }
 
   const busy = loading || scanning;
+  const locked = busy || store.saving || !store.file || !!store.file.error;
+  const unmappedRow = (u: Unmapped) => <UnmappedRow key={u.name} item={u} projects={map?.projects ?? []} store={store} disabled={locked} />;
   const callsLost = map ? Object.values(map.unresolvedCalls).reduce((a, b) => a + b, 0) : 0;
   const eventsLost = map ? Object.values(map.unresolvedEvents).reduce((a, b) => a + b, 0) : 0;
 
@@ -405,7 +417,10 @@ export function ServiceMapView() {
             {root ? shortPath(root) : "Choose folder"}
           </button>
           <button type="button" className="btn" disabled={!root || busy} onClick={() => void scan()}>
-            {busy ? "Scanning…" : "Rescan"}
+            {scanning || (busy && !map) ? "Scanning…" : "Rescan"}
+          </button>
+          <button type="button" className="btn" disabled={!root} onClick={() => setMappingOpen(!mappingOpen)}>
+            {mappingOpen ? "Back to map" : "Mapping"}
           </button>
           <input
             ref={searchRef}
@@ -433,13 +448,15 @@ export function ServiceMapView() {
             </button>
           </div>
         )}
-        {map?.mappingError && <p className="sm-warn">Mapping file: {map.mappingError}</p>}
+        <MappingAlert store={store} />
         {busy && !map && <p className="sm-muted" role="status">Scanning…</p>}
         {notice && <p className="sm-warn" role="alert">{notice}</p>}
 
+        {root && mappingOpen && <MappingPanel key={root} root={root} map={map} store={store} disabled={locked} />}
         {map && (
           <>
-            <div className="sm-body">
+            {/* Hidden, not removed: the graph lives in this element. */}
+            <div className="sm-body" hidden={mappingOpen}>
               <div className="sm-canvas-wrap">
                 <div
                   className="sm-canvas-focus"
@@ -499,6 +516,14 @@ export function ServiceMapView() {
                 )}
               </aside>
             </div>
+            {map.unmapped.length > 0 && !mappingOpen && (
+              <details className="sm-unmapped">
+                <summary>
+                  Unmapped ({map.unmapped.length}): base URLs with no known project
+                </summary>
+                <div className="sm-unmapped-list">{map.unmapped.map(unmappedRow)}</div>
+              </details>
+            )}
             <div className="sm-foot">
               {map.skippedFiles > 0 && <p>{map.skippedFiles} {plural(map.skippedFiles, "file", "files")} skipped</p>}
               {callsLost > 0 && (

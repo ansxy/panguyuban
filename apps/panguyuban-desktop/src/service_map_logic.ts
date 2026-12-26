@@ -244,3 +244,20 @@ export function spread(boxes: Box[], width: number, height: number, margin = 40)
   }
   return p;
 }
+
+/** Names and links are applied to what was already read; patterns and ignored folders change what is read. */
+export function needsRescan(before: Mapping, after: Mapping): boolean {
+  const key = (m: Mapping) => JSON.stringify([m.patterns, m.ignore]);
+  return key(before) !== key(after);
+}
+
+/** A first guess at a label for a base-URL variable: `PAYMENTS_BASE_URL` gives `Payments`. */
+export function externalName(variable: string): string {
+  const words = variable
+    .replace(/^(NEXT_PUBLIC|VITE|REACT_APP|PUBLIC)_/, "")
+    .replace(/(_(URL|HOST|ENDPOINT|BASE|API))+$/, "")
+    .toLowerCase()
+    .replaceAll("_", " ")
+    .trim();
+  return !words || words === "api" ? variable : words[0].toUpperCase() + words.slice(1);
+}

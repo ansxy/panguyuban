@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { searchMap, visibleEdges, related, spread } from "./service_map_logic.ts";
+import { searchMap, visibleEdges, related, spread, needsRescan, externalName } from "./service_map_logic.ts";
 
 const loc = (project, file, line, fn = null) => ({ project, file, line, function: fn });
 const map = {
@@ -118,5 +118,16 @@ assert.equal(spread([{ x: 3, y: 4, w: 10, h: 10 }], 1000, 600).length, 1);
 const two = spread([{ x: 0, y: 0, w: 50, h: 14 }, { x: 0, y: 0, w: 50, h: 14 }], 800, 400);
 assert.ok(two[0].x !== two[1].x || two[0].y !== two[1].y);
 for (const p of placed) assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y));
+
+// only patterns and ignored folders change what is read from the code
+const mapping = { names: {}, patterns: [], links: [], ignore: [] };
+assert.equal(needsRescan(mapping, { ...mapping, names: { ORDERS_URL: "orders" } }), false);
+assert.equal(needsRescan(mapping, { ...mapping, links: [{ from: "orders", to: "customers" }] }), false);
+assert.equal(needsRescan(mapping, { ...mapping, patterns: [{ kind: "call", match: "send($PATH)" }] }), true);
+assert.equal(needsRescan(mapping, { ...mapping, ignore: ["old-prototype"] }), true);
+
+assert.equal(externalName("PAYMENTS_BASE_URL"), "Payments");
+assert.equal(externalName("NEXT_PUBLIC_CARD_VAULT_API_URL"), "Card vault");
+assert.equal(externalName("API_URL"), "API_URL");
 
 console.log("service_map_logic.check.mjs passed");

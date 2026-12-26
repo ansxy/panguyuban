@@ -43,7 +43,7 @@ pub struct PatternRule {
     pub pattern: String,
     #[serde(default)]
     pub lang: Lang,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
 }
 
@@ -52,7 +52,7 @@ pub struct PatternRule {
 pub struct ManualLink {
     pub from: String,
     pub to: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
 
@@ -160,7 +160,7 @@ fn compile(rule: &PatternRule, lang: SupportLang) -> Result<Vec<Pattern>, String
             out.extend(Pattern::contextual(&wrapped, "call_expression", lang).ok().filter(|p| !p.has_error()));
         }
         if out.len() == before {
-            return Err(format!("Pattern '{}' is not valid code", rule.pattern));
+            return Err("That is not valid code".into());
         }
     }
     Ok(out)
@@ -351,30 +351,52 @@ fn needle(pattern: &str) -> String {
 }
 
 // Rules per file language. User rules come first so they win when both match one node.
+// The pattern for each file type of its language. TypeScript patterns also run on JavaScript, where
+// type syntax does not parse, so it is an error only when no file type takes the pattern.
+fn compile_all(rule: &PatternRule) -> Result<Vec<(usize, Vec<Pattern>)>, String> {
+    let mut out = Vec::new();
+    let mut error = None;
+    for &li in rule_langs(rule.lang) {
+        match compile(rule, LANGS[li]) {
+            Ok(pats) => out.push((li, pats)),
+            Err(e) => error = error.or(Some(e)),
+        }
+    }
+    match error {
+        Some(e) if out.is_empty() => Err(e),
+        _ => Ok(out),
+    }
+}
+
 fn build_rules(mapping: &Mapping, errors: &mut Vec<String>) -> Vec<Vec<Rule>> {
     let mut out: Vec<Vec<Rule>> = LANGS.iter().map(|_| Vec::new()).collect();
     let user = mapping.patterns.iter().map(|r| (r.clone(), Filter::None, true));
     let built = builtins().into_iter().map(|(r, f)| (r, f, false));
     for (r, filter, is_user) in user.chain(built) {
-        for &li in rule_langs(r.lang) {
-            let pats = if !is_user && !r.pattern.contains('$') {
-                // `@Get()` has nothing to capture, which `compile` would refuse.
-                Pattern::try_new(&r.pattern, LANGS[li]).map(|p| vec![p]).map_err(|e| format!("{e}"))
-            } else {
-                compile(&r, LANGS[li])
-            };
-            match pats {
-                Ok(pats) => out[li].push(Rule {
-                    kind: r.kind,
-                    user: is_user,
-                    method: r.method.clone(),
-                    filter,
-                    needle: needle(&r.pattern),
-                    pats,
-                }),
-                Err(e) if !errors.contains(&e) => errors.push(e),
-                Err(_) => {}
+        let compiled = if !is_user && !r.pattern.contains('$') {
+            // `@Get()` has nothing to capture, which `compile` would refuse.
+            Ok(rule_langs(r.lang)
+                .iter()
+                .filter_map(|&li| Some((li, vec![Pattern::try_new(&r.pattern, LANGS[li]).ok()?])))
+                .collect())
+        } else {
+            compile_all(&r)
+        };
+        match compiled {
+            Ok(langs) => {
+                for (li, pats) in langs {
+                    out[li].push(Rule {
+                        kind: r.kind,
+                        user: is_user,
+                        method: r.method.clone(),
+                        filter,
+                        needle: needle(&r.pattern),
+                        pats,
+                    });
+                }
             }
+            // The page finds the pattern an error belongs to by this quoted text.
+            Err(e) => errors.push(format!("'{}': {e}", r.pattern)),
         }
     }
     out
@@ -1016,17 +1038,14 @@ pub struct PatternTest {
 
 // Counts what a pattern would find, with the same projects, files and compile step as the scan.
 pub fn test_pattern(root: &Path, mapping: &Mapping, rule: &PatternRule) -> Result<PatternTest, String> {
-    let langs = rule_langs(rule.lang);
-    let mut pats = Vec::new();
-    for &li in langs {
-        pats.push(compile(rule, LANGS[li])?);
-    }
+    let langs = compile_all(rule)?;
     let projects = list_projects(root, mapping)?;
     let (files, _) = source_files(root, &projects);
     let needle = needle(&rule.pattern);
     let mut count = 0;
     let mut samples = Vec::new();
-    for (pi, path, li) in files.iter().filter(|(_, _, li)| langs.contains(li)) {
+    for (pi, path, li) in &files {
+        let Some((_, pats)) = langs.iter().find(|(l, _)| l == li) else { continue };
         let Ok(src) = std::fs::read_to_string(path) else { continue };
         if !src.contains(&needle) {
             continue;
@@ -1035,7 +1054,7 @@ pub fn test_pattern(root: &Path, mapping: &Mapping, rule: &PatternRule) -> Resul
         let mut seen = HashSet::new();
         let dir = root.join(&projects[*pi]);
         let rel = path.strip_prefix(&dir).unwrap_or(path).to_string_lossy().replace('\\', "/");
-        for p in &pats[langs.iter().position(|l| l == li).unwrap_or(0)] {
+        for p in pats {
             for m in doc.root().find_all(p) {
                 let n = m.get_node();
                 if !seen.insert((n.range().start, n.range().end)) {
@@ -1156,7 +1175,24 @@ mod tests {
     #[test]
     fn broken_pattern_is_an_error() {
         let err = compile(&rule(Kind::Call, "this.call(($PATH"), SupportLang::TypeScript).unwrap_err();
-        assert!(err.contains("this.call(($PATH"), "{err}");
+        assert_eq!(err, "That is not valid code");
+    }
+
+    #[test]
+    fn each_pattern_error_quotes_its_pattern() {
+        let patterns = vec![rule(Kind::Call, "this.call(($PATH"), rule(Kind::Call, "send($BODY)"), rule(Kind::Call, "send($PATH)")];
+        let mut errors = Vec::new();
+        build_rules(&Mapping { patterns, ..Default::default() }, &mut errors);
+        assert_eq!(errors, ["'this.call(($PATH': That is not valid code", "'send($BODY)': A call pattern needs $PATH"]);
+    }
+
+    // Type syntax does not parse as JavaScript, but the pattern still works for TypeScript files.
+    #[test]
+    fn typescript_only_pattern_is_not_an_error() {
+        let r = rule(Kind::Call, "send(<any>$PATH)");
+        assert!(compile(&r, SupportLang::JavaScript).is_err());
+        let langs: Vec<usize> = compile_all(&r).unwrap().into_iter().map(|(li, _)| li).collect();
+        assert!(langs.iter().any(|&li| matches!(LANGS[li], SupportLang::TypeScript)), "{langs:?}");
     }
 
     #[test]

@@ -135,8 +135,78 @@
   font-size: var(--text-xs);
   color: var(--color-muted);
 }
+/* Mapping: one row per entry, one wrapping row of fields per form. */
+.sm-mapping {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  flex: 1 1 auto;
+}
+.sm-mapping section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+.sm-mapping h3 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.sm-mapping code,
+.sm-item code,
+.sm-code {
+  font-family: var(--font-outlier);
+  font-size: var(--text-xs);
+}
+.sm-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-xs) 0;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+}
+.sm-item-text {
+  display: flex;
+  flex: 1 1 220px;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.sm-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+}
+.sm-form .input-field,
+.sm-item .input-field {
+  flex: 0 1 150px;
+  width: auto;
+  min-width: 100px;
+}
+.sm-form .sm-code {
+  flex: 1 1 320px;
+}
+.sm-problem {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-attention-ink);
+}
+.sm-unmapped summary {
+  font-size: var(--text-sm);
+  color: var(--color-ink-2);
+  cursor: pointer;
+}
+.sm-unmapped-list {
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.sm-unmapped summary:focus-visible,
 .sm-row:focus-visible,
-.sm-canvas:focus-visible,
 .sm-zoom .btn:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 1px;
