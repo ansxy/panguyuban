@@ -43,7 +43,7 @@ export type HitKind = "project" | "endpoint" | "topic" | "function";
 export type Hit = { kind: HitKind; label: string; index: number; loc: Loc | null };
 export type Selection =
   | { kind: "project"; name: string }
-  | { kind: "edge"; from: string; to: string }
+  | { kind: "edge"; from: string; to: string; edgeKind: Edge["kind"] }
   | { kind: "endpoint" | "function"; index: number }
   | { kind: "topic"; topic: string };
 export type DetailRow = { group: string; label: string; loc: Loc };
@@ -141,15 +141,17 @@ export function related(map: ServiceMap, sel: Selection): { projects: string[]; 
     eventRows(map.events.filter((e) => e.loc.project === sel.name));
   } else if (sel.kind === "edge") {
     projects.add(sel.from).add(sel.to);
-    map.calls
-      .filter((c) => c.loc.project === sel.from && c.to === sel.to)
-      .forEach((c) => rows.push({ group: "Calls", label: callLabel(c), loc: c.loc }));
+    if (sel.edgeKind === "http")
+      map.calls
+        .filter((c) => c.loc.project === sel.from && c.to === sel.to)
+        .forEach((c) => rows.push({ group: "Calls", label: callLabel(c), loc: c.loc }));
     const subs = new Set(
       map.events.filter((e) => e.kind === "subscribe" && e.loc.project === sel.to).map((e) => e.topic),
     );
-    map.events
-      .filter((e) => e.kind === "publish" && e.loc.project === sel.from && subs.has(e.topic))
-      .forEach((e) => rows.push({ group: "Topics", label: e.topic, loc: e.loc }));
+    if (sel.edgeKind === "event")
+      map.events
+        .filter((e) => e.kind === "publish" && e.loc.project === sel.from && subs.has(e.topic))
+        .forEach((e) => rows.push({ group: "Topics", label: e.topic, loc: e.loc }));
   } else if (sel.kind === "endpoint") {
     const ep = map.endpoints[sel.index];
     if (ep) {

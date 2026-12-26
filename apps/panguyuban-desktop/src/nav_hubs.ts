@@ -13,6 +13,7 @@ export type SectionKey =
   | "builder"
   | "design"
   | "requests"
+  | "servicemap"
   | "memory"
   | "tools"
   | "terminal"
@@ -85,6 +86,7 @@ export const NAV_HUBS: HubDef[] = [
     tabs: [
       { section: "runtime", label: "Runtime", icon: "runtime", feature: "runtime", devOnly: true },
       { section: "requests", label: "Requests", icon: "requests", feature: "requests", devOnly: true },
+      { section: "servicemap", label: "Service map", icon: "map", feature: "servicemap", devOnly: true },
       { section: "tools", label: "Utilities", icon: "tools", feature: "tools" },
     ],
   },

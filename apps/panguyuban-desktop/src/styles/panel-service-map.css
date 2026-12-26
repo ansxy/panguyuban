@@ -1,0 +1,153 @@
+/* Service map. Unnamed container queries measure the nearest container: the dock, or a Space view pane. */
+
+.sm-page {
+  gap: var(--space-sm);
+}
+.sm-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+}
+.sm-search {
+  flex: 1 1 200px;
+  min-width: 0;
+  width: auto;
+}
+.sm-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  font-size: var(--text-sm);
+  color: var(--color-ink-2);
+}
+.sm-muted,
+.sm-foot {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+.sm-foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+}
+.sm-foot p {
+  margin: 0;
+}
+.sm-warn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin: 0;
+  padding: var(--space-xs) var(--space-sm);
+  border: var(--rule-hair) solid var(--color-attention);
+  border-radius: var(--radius-control);
+  background: var(--color-attention-soft);
+  color: var(--color-attention-ink);
+  font-size: var(--text-sm);
+}
+
+.sm-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: var(--space-md);
+  flex: 1 1 auto;
+  min-height: 420px;
+}
+.sm-canvas-wrap {
+  position: relative;
+  min-height: 360px;
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-card);
+  background: var(--color-paper);
+  overflow: hidden;
+}
+.sm-canvas {
+  position: absolute;
+  inset: 0;
+}
+.sm-zoom {
+  position: absolute;
+  right: var(--space-xs);
+  bottom: var(--space-xs);
+  display: flex;
+  gap: var(--space-2xs);
+}
+.sm-zoom .btn {
+  min-width: 36px;
+  padding: 0 var(--space-xs);
+  background: var(--color-paper-2);
+}
+
+.sm-side {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+.sm-side h2,
+.sm-side h3 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.sm-side h3 {
+  color: var(--color-muted);
+  margin-bottom: var(--space-2xs);
+}
+.sm-side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+}
+.sm-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.sm-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: var(--space-xs);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-ink);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.sm-row:hover {
+  background: var(--color-paper-2);
+}
+.sm-loc {
+  font-family: var(--font-outlier);
+  font-size: var(--text-xs);
+  color: var(--color-muted);
+}
+.sm-row:focus-visible,
+.sm-canvas:focus-visible,
+.sm-zoom .btn:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 1px;
+}
+
+/* Narrow dock: the side panel goes under the map. */
+@container (max-width: 900px) {
+  .sm-body {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+  }
+  .sm-canvas-wrap {
+    height: 60vh;
+    min-height: 320px;
+  }
+}

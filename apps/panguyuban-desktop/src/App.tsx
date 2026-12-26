@@ -80,6 +80,9 @@ const DesignView = lazy(() => import("./Design").then((m) => ({ default: m.Desig
 // pdf-lib stays out of the main bundle until Tools is opened.
 const ToolsView = lazy(() => import("./Tools").then((m) => ({ default: m.ToolsView })));
 
+// Cytoscape stays out of the main bundle until Service map is opened.
+const ServiceMapView = lazy(() => import("./ServiceMap").then((m) => ({ default: m.ServiceMapView })));
+
 type DataState = "full" | "loading" | "empty" | "error";
 
 function formatCiState(pr: PullRequest): string {
@@ -266,6 +269,7 @@ export function App(): React.JSX.Element {
     builder: "prototypes",
     design: "design",
     requests: "requests",
+    servicemap: "servicemap",
     memory: "memory",
     tools: "tools",
   };
@@ -790,6 +794,7 @@ export function App(): React.JSX.Element {
         section === "bots" ||
         section === "runtime" ||
         section === "requests" ||
+        section === "servicemap" ||
         section === "memory")
     ) {
       setSection("overview");
@@ -1853,6 +1858,12 @@ export function App(): React.JSX.Element {
           )}
 
           {dataState === "full" && viewSection === "requests" && <RequestsView requests={requests} />}
+
+          {dataState === "full" && viewSection === "servicemap" && (
+            <Suspense fallback={null}>
+              <ServiceMapView />
+            </Suspense>
+          )}
 
           {dataState === "full" && viewSection === "memory" && (
             <MemoryView prefill={handoffPrefill} runIn={spaces.runIn} showTerminal={() => showTerminals()} />

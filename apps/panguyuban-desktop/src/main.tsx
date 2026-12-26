@@ -14,6 +14,7 @@ import "./styles/app.css";
 import "./styles/panel-studio.css";
 import "./styles/panel-work.css";
 import "./styles/panel-agents.css";
+import "./styles/panel-service-map.css";
 import { App } from "./App";
 import { applyTheme, savedTheme } from "./theme";
 

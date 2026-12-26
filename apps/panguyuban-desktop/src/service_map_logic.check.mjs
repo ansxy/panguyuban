@@ -83,9 +83,14 @@ assert.deepEqual([...new Set(r.rows.map((x) => x.group))].sort(), ["Publishes", 
 r = related(map, { kind: "function", index: 0 });
 assert.equal(r.rows.length, 1);
 assert.equal(r.rows[0].label, "GET /internal/customer/:p");
-r = related(map, { kind: "edge", from: "orders", to: "customers" });
-assert.deepEqual(r.rows.map((x) => x.group).sort(), ["Calls", "Topics"]);
-r = related(map, { kind: "edge", from: "web-dashboard", to: "orders" });
+r = related(map, { kind: "edge", from: "orders", to: "customers", edgeKind: "http" });
+assert.deepEqual(r.rows.map((x) => x.group), ["Calls"]);
+r = related(map, { kind: "edge", from: "orders", to: "customers", edgeKind: "event" });
+assert.deepEqual(r.rows.map((x) => x.group), ["Topics"]);
+r = related(map, { kind: "edge", from: "web-dashboard", to: "customers", edgeKind: "manual" });
+assert.deepEqual(r.rows, []);
+assert.deepEqual([...r.projects].sort(), ["customers", "web-dashboard"]);
+r = related(map, { kind: "edge", from: "web-dashboard", to: "orders", edgeKind: "http" });
 assert.deepEqual(r.rows.map((x) => x.label), ["POST /orders"]);
 
 console.log("service_map_logic.check.mjs passed");
