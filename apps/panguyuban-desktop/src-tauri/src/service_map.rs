@@ -218,6 +218,7 @@ pub struct Extracted {
     pub events: Vec<Event>,
     pub functions: Vec<Function>,
     pub unresolved_calls: BTreeMap<String, u32>,
+    pub unresolved_events: BTreeMap<String, u32>,
     pub skipped_files: u32,
     pub pattern_errors: Vec<String>,
 }
@@ -263,6 +264,7 @@ pub struct ServiceMap {
     pub edges: Vec<Edge>,
     pub unmapped: Vec<Unmapped>,
     pub unresolved_calls: BTreeMap<String, u32>,
+    pub unresolved_events: BTreeMap<String, u32>,
     pub skipped_files: u32,
     pub pattern_errors: Vec<String>,
     pub mapping_error: Option<String>,
@@ -485,6 +487,15 @@ fn class_key(n: &N) -> Option<usize> {
     None
 }
 
+// `ORDER_PAID` captured out of `TOPICS.ORDER_PAID` is the whole expression again: the object
+// name tells which constant is meant.
+fn whole(n: &N) -> String {
+    let parent = n.parent().filter(|p| {
+        p.kind() == "member_expression" && p.field("property").is_some_and(|x| x.range() == n.range())
+    });
+    parent.map_or_else(|| n.text().to_string(), |p| p.text().to_string())
+}
+
 fn fn_name(n: &N) -> Option<String> {
     match &*n.kind() {
         "function_declaration" | "method_definition" | "method_declaration" | "function_definition" => {
@@ -554,6 +565,7 @@ struct Facts {
     functions: Vec<Function>,
     consts: Vec<(String, String, String)>,
     unresolved: BTreeMap<String, u32>,
+    unresolved_events: BTreeMap<String, u32>,
     skipped: u32,
 }
 
@@ -571,12 +583,12 @@ fn pair_method(call: &N) -> Option<String> {
 }
 
 // The one variable a call talks to: the narrowest scope with exactly one distinct variable wins.
-fn target_of(call: &Hit, hits: &[Hit]) -> Option<String> {
+fn target_of(call: &Hit, hits: &[Hit], inside_only: bool) -> Option<String> {
     let in_class = |t: &Hit| call.class.is_some() && t.class == call.class;
     let inside = |t: &Hit| t.range.0 >= call.range.0 && t.range.1 <= call.range.1;
     let scopes: [&dyn Fn(&Hit) -> bool; 5] =
         [&inside, &|t| in_class(t) && t.user, &|t| in_class(t) && !t.user, &|t| t.user, &|_| true];
-    for scope in scopes {
+    for scope in scopes.into_iter().take(if inside_only { 1 } else { 5 }) {
         let names: BTreeSet<&str> =
             hits.iter().filter(|t| t.kind == Kind::Target && scope(t)).map(|t| t.name.as_str()).collect();
         if names.len() == 1 {
@@ -601,9 +613,11 @@ fn scan_file(src: &str, li: usize, rules: &[Rule], project: &str, rel: &str) -> 
                 }
                 let env = m.get_env();
                 let var = |k: &str| env.get_match(k).map(|x| x.text().to_string()).unwrap_or_default();
-                let path = var("PATH");
-                let name = if r.kind == Kind::Target { var("TARGET") } else { var("TOPIC") };
-                let name = unquote(&name).map(String::from).unwrap_or(name);
+                let full = |k: &str| env.get_match(k).map(whole).unwrap_or_default();
+                let path = full("PATH");
+                let name = if r.kind == Kind::Target { var("TARGET") } else { full("TOPIC") };
+                // A topic keeps its quotes: they tell a string from a variable.
+                let name = if r.kind == Kind::Target { unquote(&name).map(String::from).unwrap_or(name) } else { name };
                 let ok = match r.filter {
                     Filter::None => true,
                     Filter::Env => ["_URL", "_HOST", "_ENDPOINT"].iter().any(|s| name.contains(s)),
@@ -651,7 +665,11 @@ fn scan_file(src: &str, li: usize, rules: &[Rule], project: &str, rel: &str) -> 
                 f.endpoints.push((prefix, Endpoint { method: h.method.clone(), path: h.path.clone(), loc: loc(h) }));
             }
             Kind::Publish | Kind::Subscribe => f.events.push(Event { kind: h.kind, topic: h.name.clone(), loc: loc(h) }),
-            Kind::Call => match target_of(h, &hits) {
+            Kind::Call => match target_of(h, &hits, {
+                // A full URL names its own server, and a built-in `fetch('/x')` is the page's own server.
+                let lit = unquote(&h.path);
+                lit.is_some_and(|p| p.contains("://") || (!h.user && p.starts_with('/')))
+            }) {
                 Some(target) => {
                     f.calls.push(RawCall { method: h.method.clone(), path: h.path.clone(), target, loc: loc(h) })
                 }
@@ -709,6 +727,14 @@ fn lookup(consts: &[(String, String, String)], raw: &str, project: &str) -> Opti
         set = values(false);
     }
     (set.len() == 1).then(|| set.into_iter().next().unwrap().to_string())
+}
+
+// `TOPICS.orderPaid` or `ORDER_PAID`: written like a constant, not like a local variable.
+fn is_const_ref(raw: &str) -> bool {
+    let last = raw.rsplit('.').next().unwrap_or("");
+    raw.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+        && (raw.starts_with(|c: char| c.is_ascii_uppercase())
+            || (last.len() >= 2 && last.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')))
 }
 
 fn skip_dir(name: &str) -> bool {
@@ -814,6 +840,9 @@ pub fn extract(root: &Path, mapping: &Mapping) -> Result<Extracted, String> {
         all.functions.extend(f.functions);
         all.consts.extend(f.consts);
         all.skipped += f.skipped;
+        for (k, v) in f.unresolved_events {
+            *all.unresolved_events.entry(k).or_default() += v;
+        }
         for (k, v) in f.unresolved {
             *all.unresolved.entry(k).or_default() += v;
         }
@@ -831,11 +860,20 @@ pub fn extract(root: &Path, mapping: &Mapping) -> Result<Extracted, String> {
         .collect();
     let mut calls: Vec<RawCall> =
         all.calls.iter().map(|c| RawCall { path: path_of(&c.path, &c.loc.project), ..c.clone() }).collect();
-    let mut events: Vec<Event> = all
-        .events
-        .iter()
-        .map(|e| Event { topic: value(&e.topic, &e.loc.project).unwrap_or_else(|| e.topic.clone()), ..e.clone() })
-        .collect();
+    // Only a quoted string or a constant reference names a topic; a variable is not a guess we make.
+    let mut events: Vec<Event> = Vec::new();
+    for e in &all.events {
+        let v = value(&e.topic, &e.loc.project).filter(|_| !e.topic.contains("${"));
+        let topic = match v {
+            Some(v) => v,
+            None if is_const_ref(&e.topic) => e.topic.clone(),
+            None => {
+                *all.unresolved_events.entry(e.loc.project.clone()).or_default() += 1;
+                continue;
+            }
+        };
+        events.push(Event { topic, ..e.clone() });
+    }
     let mut functions = all.functions;
     endpoints.sort_by(|a, b| by_loc(&a.loc).cmp(&by_loc(&b.loc)));
     calls.sort_by(|a, b| by_loc(&a.loc).cmp(&by_loc(&b.loc)));
@@ -852,6 +890,7 @@ pub fn extract(root: &Path, mapping: &Mapping) -> Result<Extracted, String> {
         events,
         functions,
         unresolved_calls: all.unresolved,
+        unresolved_events: all.unresolved_events,
         skipped_files: skipped_files + all.skipped,
         pattern_errors,
     })
@@ -942,6 +981,7 @@ pub fn resolve(ex: &Extracted, mf: &MappingFile) -> ServiceMap {
             .map(|(name, (calls, projects))| Unmapped { name, calls, projects: projects.into_iter().collect() })
             .collect(),
         unresolved_calls: ex.unresolved_calls.clone(),
+        unresolved_events: ex.unresolved_events.clone(),
         skipped_files: ex.skipped_files,
         pattern_errors: ex.pattern_errors.clone(),
         mapping_error: mf.error.clone(),
@@ -1385,6 +1425,80 @@ class B extends Client {
         assert_eq!(ex.events[0].topic, "order.paid");
         proj(&dir, "other", &[("t.ts", "export enum TOPICS { ORDER_PAID = 'something.else' }")]);
         let ex = extract(&dir, &m).unwrap();
-        assert_eq!(ex.events[0].topic, "ORDER_PAID");
+        assert_eq!(ex.events[0].topic, "TOPICS.ORDER_PAID");
+    }
+
+    #[test]
+    fn unknown_topic_draws_no_edge() {
+        let whole = Mapping {
+            patterns: vec![
+                rule(Kind::Publish, "this.event.publishMessage($TOPIC, $$$)"),
+                rule(Kind::Subscribe, "super({ topic: $TOPIC, $$$ })"),
+            ],
+            ..Default::default()
+        };
+        let dir = tmp("unknowntopic");
+        proj(&dir, "orders", &[("a.ts", "class S { go(topic, x) { this.event.publishMessage(topic, x); } }")]);
+        proj(&dir, "notifications", &[("a.ts", "class N extends Sub { constructor(topic) { super({ topic: topic }); } }")]);
+        let ex = extract(&dir, &whole).unwrap();
+        assert!(ex.events.is_empty());
+        let want: BTreeMap<String, u32> = [("notifications".to_string(), 1), ("orders".to_string(), 1)].into();
+        assert_eq!(ex.unresolved_events, want);
+        let map = resolve(&ex, &file(whole.clone()));
+        assert!(map.edges.is_empty());
+        assert_eq!(map.unresolved_events, want);
+
+        let dir = tmp("knowntopic");
+        proj(&dir, "orders", &[("a.ts", "class S { go(x) { this.event.publishMessage('order-paid', x); } }")]);
+        proj(&dir, "notifications", &[("a.ts", "class N extends Sub { constructor() { super({ topic: 'order-paid' }); } }")]);
+        let map = resolve(&extract(&dir, &whole).unwrap(), &file(whole));
+        assert_eq!(map.edges, vec![edge("orders", "notifications", "event", 1)]);
+    }
+
+    #[test]
+    fn constant_keeps_its_object() {
+        let dir = tmp("keepobject");
+        proj(&dir, "orders", &[(
+            "a.ts",
+            "const STATUS = { ORDER_PAID: 'paid' };\nclass S { go() { this.event.publishMessage(TOPICS.ORDER_PAID, 1); } }",
+        )]);
+        proj(&dir, "notifications", &[("a.ts", "class N extends Sub { constructor() { super({ topic: TOPICS.ORDER_PAID }); } }")]);
+        proj(&dir, "shared", &[("t.ts", "export const TOPICS = { ORDER_PAID: 'order.paid' };")]);
+        let ex = extract(&dir, &spec_mapping()).unwrap();
+        assert!(ex.events.iter().all(|e| e.topic == "order.paid"), "{:?}", ex.events);
+        assert_eq!(ex.events.len(), 2);
+
+        std::fs::remove_dir_all(dir.join("shared")).unwrap();
+        let ex = extract(&dir, &spec_mapping()).unwrap();
+        assert!(ex.events.iter().all(|e| e.topic == "TOPICS.ORDER_PAID"), "{:?}", ex.events);
+        let map = resolve(&ex, &file(spec_mapping()));
+        assert_eq!(map.edges, vec![edge("orders", "notifications", "event", 1)]);
+    }
+
+    #[test]
+    fn literal_urls_are_not_guessed() {
+        let dir = tmp("literalurls");
+        proj(&dir, "orders", &[("a.ts", "export const x = 1;")]);
+        proj(&dir, "web-dashboard", &[
+            ("a.ts", "const u = process.env.ORDERS_URL;\nfetch('https://api.example.com/x');\nfetch('/api/local');"),
+            ("b.ts", "fetch(`https://${process.env.ORDERS_HOST}/v1/x`);"),
+            ("c.ts", "const u = process.env.ORDERS_URL;\nfetch(`${API}/v1/x`);"),
+        ]);
+        let ex = extract(&dir, &Mapping::default()).unwrap();
+        let got: Vec<_> = ex.calls.iter().map(|c| (c.loc.file.as_str(), c.target.as_str())).collect();
+        assert_eq!(got, vec![("b.ts", "ORDERS_HOST"), ("c.ts", "ORDERS_URL")]);
+        assert_eq!(ex.unresolved_calls.get("web-dashboard"), Some(&2));
+        let map = resolve(&ex, &file(Mapping::default()));
+        assert_eq!(map.edges, vec![edge("web-dashboard", "orders", "http", 2)]);
+    }
+
+    #[test]
+    fn user_call_rule_keeps_file_target() {
+        let dir = tmp("usercall");
+        proj(&dir, "orders", &[("a.ts", "export const x = 1;")]);
+        proj(&dir, "web-dashboard", &[("a.ts", "const u = process.env.ORDERS_URL;\nthis.call('/v1/x');")]);
+        let m = Mapping { patterns: vec![rule(Kind::Call, "this.call($PATH, $$$)")], ..Default::default() };
+        let ex = extract(&dir, &m).unwrap();
+        assert_eq!(ex.calls.len(), 1);
     }
 }
