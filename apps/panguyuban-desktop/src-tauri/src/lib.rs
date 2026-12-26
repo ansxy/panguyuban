@@ -22,6 +22,8 @@ mod provider;
 mod requests_store;
 mod roster;
 mod runtime;
+#[allow(dead_code)]
+mod service_map;
 mod spaces;
 mod terminal;
 

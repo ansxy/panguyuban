@@ -113,7 +113,7 @@ pub fn slugify(name: &str) -> String {
     }
 }
 
-fn fnv1a_hex(bytes: &[u8]) -> String {
+pub(crate) fn fnv1a_hex(bytes: &[u8]) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     for &b in bytes {
         hash ^= b as u64;
@@ -184,7 +184,7 @@ fn resolve_inside_root(root: &Path, rel_path: &str, allow_empty: bool) -> Result
     Ok(target)
 }
 
-fn write_json_atomic(path: &Path, value: &Value) -> Result<String, String> {
+pub(crate) fn write_json_atomic(path: &Path, value: &Value) -> Result<String, String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Could not create directory '{}': {e}", parent.display()))?;
