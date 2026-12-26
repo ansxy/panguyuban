@@ -8,6 +8,7 @@ import type {
   RequestFile,
   WorkspaceTree,
 } from "./requests_types";
+import type { Mapping, MappingFile, PatternRule, PatternTest, ServiceMap } from "./service_map_logic";
 
 export type TicketState =
   | "Backlog"
@@ -1277,4 +1278,51 @@ export async function botsTerminalCommand(id: string): Promise<string> {
     return window.__TAURI_INTERNALS__.invoke<string>("bots_terminal_command", { id });
   }
   throw new Error("Opening a bot in terminal requires the desktop app");
+}
+
+/** The last scan of a folder, resolved with the current mapping; null if never scanned. */
+export async function serviceMapLoad(root: string): Promise<ServiceMap | null> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<ServiceMap | null>("service_map_load", { root });
+  }
+  return null;
+}
+
+export async function serviceMapScan(root: string): Promise<ServiceMap> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<ServiceMap>("service_map_scan", { root });
+  }
+  throw new Error("Scanning requires the desktop app");
+}
+
+export async function serviceMapMapping(root: string): Promise<MappingFile> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<MappingFile>("service_map_mapping", { root });
+  }
+  return { mapping: { names: {}, patterns: [], links: [], ignore: [] }, hash: null, error: null };
+}
+
+/** Returns the new hash; fails if the file changed on disk since `expectedHash`. */
+export async function serviceMapSaveMapping(
+  root: string,
+  mapping: Mapping,
+  expectedHash: string | null,
+): Promise<string> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<string>("service_map_save_mapping", { root, mapping, expectedHash });
+  }
+  throw new Error("Saving the mapping requires the desktop app");
+}
+
+export async function serviceMapTestPattern(root: string, rule: PatternRule): Promise<PatternTest> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<PatternTest>("service_map_test_pattern", { root, rule });
+  }
+  return { count: 0, samples: [] };
+}
+
+export async function serviceMapOpen(root: string, project: string, file: string, line: number): Promise<void> {
+  if (window.__TAURI_INTERNALS__?.invoke) {
+    return window.__TAURI_INTERNALS__.invoke<void>("service_map_open", { root, project, file, line });
+  }
 }

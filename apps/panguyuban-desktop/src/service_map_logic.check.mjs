@@ -1,0 +1,91 @@
+import assert from "node:assert/strict";
+import { searchMap, visibleEdges, related } from "./service_map_logic.ts";
+
+const loc = (project, file, line, fn = null) => ({ project, file, line, function: fn });
+const map = {
+  root: "/work",
+  scannedAt: 1,
+  projects: ["customers", "orders", "web-dashboard"],
+  endpoints: [
+    { method: "GET", path: "/internal/customer/:id", loc: loc("customers", "src/c.controller.ts", 10, "find") },
+    { method: "POST", path: "/orders", loc: loc("orders", "src/o.controller.ts", 5, "create") },
+  ],
+  calls: [
+    { method: "GET", path: "/internal/customer/:p", to: "customers", endpoints: [0], loc: loc("orders", "src/client.ts", 7, "getCustomer") },
+    { method: "POST", path: "/orders", to: "orders", endpoints: [1], loc: loc("web-dashboard", "src/api.ts", 3, "submit") },
+  ],
+  events: [
+    { kind: "publish", topic: "ORDER_PAID", loc: loc("orders", "src/pay.ts", 9, "pay") },
+    { kind: "subscribe", topic: "ORDER_PAID", loc: loc("customers", "src/sub.ts", 4, "onPaid") },
+    { kind: "publish", topic: "TOPICS.ORDER_SHIPPED", loc: loc("orders", "src/ship.ts", 2, "ship") },
+  ],
+  functions: [
+    { name: "getCustomer", loc: loc("orders", "src/client.ts", 6) },
+    { name: "customer", loc: loc("customers", "src/x.ts", 1) },
+    { name: "customerList", loc: loc("customers", "src/x.ts", 2) },
+    { name: "myCustomer", loc: loc("customers", "src/x.ts", 3) },
+  ],
+  edges: [
+    { from: "orders", to: "customers", kind: "http", count: 1, note: null },
+    { from: "web-dashboard", to: "orders", kind: "http", count: 1, note: null },
+    { from: "orders", to: "customers", kind: "event", count: 1, note: null },
+    { from: "web-dashboard", to: "customers", kind: "manual", count: 1, note: "n" },
+  ],
+  unmapped: [],
+  unresolvedCalls: {},
+  unresolvedEvents: {},
+  skippedFiles: 0,
+  patternErrors: [],
+  mappingError: null,
+};
+
+const labels = (q) => searchMap(map, q).flatMap((g) => g.hits.map((h) => h.label));
+
+// every word, any case and order
+assert.ok(labels("cust get").includes("getCustomer"));
+assert.ok(labels("CUST GET").includes("GET /internal/customer/:id"));
+assert.ok(!labels("cust get").includes("customer"));
+
+// URL path
+assert.ok(labels("/v1/internal/customer/8812").includes("GET /internal/customer/:id"));
+assert.ok(labels("/internal/customer/8812?x=1").includes("GET /internal/customer/:id"));
+assert.ok(!labels("/v1/orders/5").includes("POST /orders"));
+assert.ok(labels("/internal/customer").includes("GET /internal/customer/:id"));
+// params alone never match
+assert.deepEqual(labels("/a/b").filter((l) => l.includes("/")), []);
+
+// topic constant stays findable by its bare name
+assert.ok(labels("ORDER_SHIPPED").includes("TOPICS.ORDER_SHIPPED"));
+
+// ranking: exact, prefix, middle
+const g = searchMap(map, "customer").find((x) => x.project === "customers");
+assert.deepEqual(g.hits.filter((h) => h.kind === "function").map((h) => h.label), ["customer", "customerList", "myCustomer"]);
+
+// empty, odd, many
+assert.deepEqual(searchMap(map, ""), []);
+assert.deepEqual(searchMap(map, "   "), []);
+assert.doesNotThrow(() => searchMap(map, "("));
+const big = { ...map, functions: Array.from({ length: 300 }, (_, i) => ({ name: `fn${i}`, loc: loc("orders", "a.ts", i + 1) })) };
+assert.equal(searchMap(big, "fn").flatMap((g) => g.hits).length, 200);
+
+// edges
+assert.equal(visibleEdges(map, { http: true, events: true }).length, 4);
+assert.deepEqual(visibleEdges(map, { http: true, events: false }).map((e) => e.kind), ["http", "http", "manual"]);
+assert.deepEqual(visibleEdges(map, { http: false, events: true }).map((e) => e.kind), ["event"]);
+
+// related
+let r = related(map, { kind: "endpoint", index: 0 });
+assert.deepEqual([...r.projects].sort(), ["customers", "orders"]);
+assert.equal(r.rows.length, 1);
+assert.equal(r.rows[0].label, "getCustomer");
+r = related(map, { kind: "topic", topic: "ORDER_PAID" });
+assert.deepEqual([...new Set(r.rows.map((x) => x.group))].sort(), ["Publishes", "Subscribes"]);
+r = related(map, { kind: "function", index: 0 });
+assert.equal(r.rows.length, 1);
+assert.equal(r.rows[0].label, "GET /internal/customer/:p");
+r = related(map, { kind: "edge", from: "orders", to: "customers" });
+assert.deepEqual(r.rows.map((x) => x.group).sort(), ["Calls", "Topics"]);
+r = related(map, { kind: "edge", from: "web-dashboard", to: "orders" });
+assert.deepEqual(r.rows.map((x) => x.label), ["POST /orders"]);
+
+console.log("service_map_logic.check.mjs passed");

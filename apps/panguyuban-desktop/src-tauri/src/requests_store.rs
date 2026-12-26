@@ -676,7 +676,7 @@ pub fn pick_local_path(kind: &str) -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]
     {
         let script = if kind == "folder" {
-            "POSIX path of (choose folder with prompt \"Select Requests workspace folder\")"
+            "POSIX path of (choose folder with prompt \"Select a folder\")"
         } else {
             "POSIX path of (choose file with prompt \"Select file to attach\")"
         };

@@ -1,7 +1,7 @@
 //! Service map: the user's mapping file and the code patterns it holds.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ast_grep_core::matcher::Pattern;
@@ -425,6 +425,7 @@ fn placeholders(path: &str) -> String {
     format!("/{}", segs.join("/"))
 }
 
+#[cfg(test)]
 fn normalize_path(raw: &str) -> Option<String> {
     unquote(raw).map(|i| placeholders(&clean(i)))
 }
@@ -762,7 +763,8 @@ fn by_loc(l: &Loc) -> (&str, &str, u32) {
     (&l.project, &l.file, l.line)
 }
 
-pub fn extract(root: &Path, mapping: &Mapping) -> Result<Extracted, String> {
+// Folders that count as projects, sorted. Shared by the scan and the pattern test.
+fn list_projects(root: &Path, mapping: &Mapping) -> Result<Vec<String>, String> {
     let is_project = |n: &String| {
         let dir = root.join(n);
         !mapping.ignore.contains(n) && !dir.join(".git").is_file() && MANIFESTS.iter().any(|m| dir.join(m).is_file())
@@ -778,11 +780,13 @@ pub fn extract(root: &Path, mapping: &Mapping) -> Result<Extracted, String> {
     if projects.is_empty() {
         return Err("No projects found here. Pick the folder that contains your repos.".into());
     }
-    let mut pattern_errors = Vec::new();
-    let rules = build_rules(mapping, &mut pattern_errors);
+    Ok(projects)
+}
 
+// Source files to read as (project index, path, language index), and how many were too big.
+fn source_files(root: &Path, projects: &[String]) -> (Vec<(usize, PathBuf, usize)>, u32) {
     let mut skipped_files = 0;
-    let mut files: Vec<(usize, PathBuf, usize)> = Vec::new();
+    let mut files = Vec::new();
     for (pi, name) in projects.iter().enumerate() {
         // Hidden files are skipped by default, so `.env*` is never opened. The skipped folder
         // names apply below the project folder only.
@@ -805,6 +809,14 @@ pub fn extract(root: &Path, mapping: &Mapping) -> Result<Extracted, String> {
             }
         }
     }
+    (files, skipped_files)
+}
+
+pub fn extract(root: &Path, mapping: &Mapping) -> Result<Extracted, String> {
+    let projects = list_projects(root, mapping)?;
+    let mut pattern_errors = Vec::new();
+    let rules = build_rules(mapping, &mut pattern_errors);
+    let (files, skipped_files) = source_files(root, &projects);
 
     let next = AtomicUsize::new(0);
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(files.len().max(1));
@@ -986,6 +998,117 @@ pub fn resolve(ex: &Extracted, mf: &MappingFile) -> ServiceMap {
         pattern_errors: ex.pattern_errors.clone(),
         mapping_error: mf.error.clone(),
     }
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct PatternSample {
+    pub project: String,
+    pub file: String,
+    pub line: u32,
+    pub text: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct PatternTest {
+    pub count: u32,
+    pub samples: Vec<PatternSample>,
+}
+
+// Counts what a pattern would find, with the same projects, files and compile step as the scan.
+pub fn test_pattern(root: &Path, mapping: &Mapping, rule: &PatternRule) -> Result<PatternTest, String> {
+    let langs = rule_langs(rule.lang);
+    let mut pats = Vec::new();
+    for &li in langs {
+        pats.push(compile(rule, LANGS[li])?);
+    }
+    let projects = list_projects(root, mapping)?;
+    let (files, _) = source_files(root, &projects);
+    let needle = needle(&rule.pattern);
+    let mut count = 0;
+    let mut samples = Vec::new();
+    for (pi, path, li) in files.iter().filter(|(_, _, li)| langs.contains(li)) {
+        let Ok(src) = std::fs::read_to_string(path) else { continue };
+        if !src.contains(&needle) {
+            continue;
+        }
+        let doc = LANGS[*li].ast_grep(&src);
+        let mut seen = HashSet::new();
+        let dir = root.join(&projects[*pi]);
+        let rel = path.strip_prefix(&dir).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        for p in &pats[langs.iter().position(|l| l == li).unwrap_or(0)] {
+            for m in doc.root().find_all(p) {
+                let n = m.get_node();
+                if !seen.insert((n.range().start, n.range().end)) {
+                    continue;
+                }
+                count += 1;
+                let text: String = n.text().lines().next().unwrap_or("").chars().take(160).collect();
+                samples.push(PatternSample {
+                    project: projects[*pi].clone(),
+                    file: rel.clone(),
+                    line: n.start_pos().line() as u32 + 1,
+                    text,
+                });
+            }
+        }
+    }
+    samples.sort_by(|a, b| (&a.project, &a.file, a.line).cmp(&(&b.project, &b.file, b.line)));
+    samples.truncate(20);
+    Ok(PatternTest { count, samples })
+}
+
+pub fn cache_dir() -> PathBuf {
+    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("panguyuban").join("service-map")
+}
+
+fn cache_file(dir: &Path, root: &Path) -> PathBuf {
+    dir.join(format!("{}.json", fnv1a_hex(root.to_string_lossy().as_bytes())))
+}
+
+pub fn write_cache(dir: &Path, root: &Path, ex: &Extracted) -> Result<(), String> {
+    let value = serde_json::to_value(ex).map_err(|e| format!("Could not serialize scan: {e}"))?;
+    write_json_atomic(&cache_file(dir, root), &value).map(|_| ())
+}
+
+// Missing, corrupt or written by an older version: all the same, scan again.
+pub fn read_cache(dir: &Path, root: &Path) -> Option<Extracted> {
+    serde_json::from_slice(&std::fs::read(cache_file(dir, root)).ok()?).ok()
+}
+
+// The file must stay inside the project folder: only plain relative parts are allowed.
+pub fn open_path(root: &Path, project: &str, file: &str) -> Result<PathBuf, String> {
+    let plain = |s: &str| Path::new(s).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if project.is_empty() || file.is_empty() || !plain(project) || !plain(file) {
+        return Err("That file is outside the project.".into());
+    }
+    let path = root.join(project).join(file);
+    if !path.is_file() {
+        return Err(format!("File not found: {}", path.display()));
+    }
+    Ok(path)
+}
+
+fn percent_encode(path: &str) -> String {
+    let mut out = String::new();
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+pub fn open_file(root: &Path, project: &str, file: &str, line: u32) -> Result<(), String> {
+    let path = open_path(root, project, file)?;
+    let p = path.to_string_lossy().replace('\\', "/");
+    let p = if p.starts_with('/') { p } else { format!("/{p}") };
+    // VS Code can jump to the line; without it the OS opens the file its own way.
+    if crate::terminal::open_os_target(&format!("vscode://file{}:{line}", percent_encode(&p))).is_ok() {
+        return Ok(());
+    }
+    crate::terminal::open_target(&path.to_string_lossy(), &root.to_string_lossy())
 }
 
 #[cfg(test)]
@@ -1500,5 +1623,101 @@ class B extends Client {
         let m = Mapping { patterns: vec![rule(Kind::Call, "this.call($PATH, $$$)")], ..Default::default() };
         let ex = extract(&dir, &m).unwrap();
         assert_eq!(ex.calls.len(), 1);
+    }
+
+    #[test]
+    fn cache_round_trip() {
+        let dir = tmp("cache");
+        let root = Path::new("/work/a");
+        assert_eq!(read_cache(&dir, root), None);
+        proj(&dir, "orders", &[("a.ts", "fetch('/v1/x');")]);
+        let ex = extract(&dir, &Mapping::default()).unwrap();
+        write_cache(&dir, root, &ex).unwrap();
+        assert_eq!(read_cache(&dir, root), Some(ex.clone()));
+        assert_eq!(read_cache(&dir, Path::new("/work/b")), None);
+        std::fs::write(cache_file(&dir, root), "{ not json").unwrap();
+        assert_eq!(read_cache(&dir, root), None);
+        // A cache from an older version lacks fields: no cache, not an error.
+        let mut old = serde_json::to_value(&ex).unwrap();
+        old.as_object_mut().unwrap().remove("unresolvedEvents");
+        std::fs::write(cache_file(&dir, root), old.to_string()).unwrap();
+        assert_eq!(read_cache(&dir, root), None);
+    }
+
+    #[test]
+    fn open_rejects_escape() {
+        let dir = tmp("open");
+        proj(&dir, "orders", &[("src/a.ts", "x")]);
+        assert!(open_path(&dir, "orders", "src/a.ts").is_ok());
+        for (p, f) in [
+            ("orders", "../../etc/hosts"),
+            ("orders", "/etc/hosts"),
+            ("..", "orders/src/a.ts"),
+            ("/tmp", "a.ts"),
+            ("orders", "src/missing.ts"),
+        ] {
+            assert!(open_path(&dir, p, f).is_err(), "{p} {f}");
+        }
+    }
+
+    #[test]
+    fn test_pattern_matches_scan() {
+        let dir = tmp("testpat");
+        let long = "é".repeat(300);
+        proj(&dir, "orders", &[
+            ("a.ts", &format!("fetch('/x');\nfetch('/y', {{}});\nfetch('{long}',\n  {{}});")),
+            ("a.test.ts", "fetch('/skipped');"),
+            ("node_modules/m.ts", "fetch('/skipped');"),
+            ("b.go", "package main\nfunc f() { client.Get(\"/g\") }"),
+        ]);
+        proj(&dir, "ignored", &[("a.ts", "fetch('/z');")]);
+        put(&dir, ".panguyuban/service-map.json", r#"{"ignore":["ignored"]}"#);
+        let mut m = load_mapping(&dir).mapping;
+        let t = test_pattern(&dir, &m, &rule(Kind::Call, "fetch($PATH, $$$)")).unwrap();
+        assert_eq!(t.count, 3);
+        assert_eq!(t.samples.len(), 3);
+        assert_eq!((t.samples[0].project.as_str(), t.samples[0].file.as_str(), t.samples[0].line), ("orders", "a.ts", 1));
+        assert_eq!(t.samples[0].text, "fetch('/x')");
+        assert_eq!(t.samples[2].text.chars().count(), 160);
+        assert_eq!(t.samples[2].line, 3);
+        let go = PatternRule { lang: Lang::Go, ..rule(Kind::Call, "client.Get($PATH, $$$)") };
+        assert_eq!(test_pattern(&dir, &m, &go).unwrap().count, 1);
+        assert!(test_pattern(&dir, &m, &rule(Kind::Call, "fetch(($PATH")).is_err());
+        assert!(test_pattern(&dir, &m, &rule(Kind::Call, "fetch('/x')")).is_err());
+        m.ignore.clear();
+        assert_eq!(test_pattern(&dir, &m, &rule(Kind::Call, "fetch($PATH, $$$)")).unwrap().count, 4);
+        let many = (0..30).map(|i| format!("fetch('/{i}');")).collect::<Vec<_>>().join("\n");
+        proj(&dir, "payments", &[("a.ts", &many)]);
+        assert_eq!(test_pattern(&dir, &m, &rule(Kind::Call, "fetch($PATH, $$$)")).unwrap().samples.len(), 20);
+    }
+
+    // Run by hand: SERVICE_MAP_ROOT=/work cargo test real_folder -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_folder() {
+        let root = PathBuf::from(std::env::var("SERVICE_MAP_ROOT").expect("set SERVICE_MAP_ROOT"));
+        let mf = load_mapping(&root);
+        let t = std::time::Instant::now();
+        let ex = extract(&root, &mf.mapping).unwrap();
+        let map = resolve(&ex, &mf);
+        println!("took {:?}", t.elapsed());
+        println!(
+            "projects {} endpoints {} calls {} events {} functions {}",
+            map.projects.len(),
+            map.endpoints.len(),
+            map.calls.len(),
+            map.events.len(),
+            map.functions.len()
+        );
+        for e in &map.edges {
+            println!("edge {} -> {} [{}] x{}", e.from, e.to, e.kind, e.count);
+        }
+        println!("unmapped {:#?}", map.unmapped);
+        println!("unresolved_calls {:#?}", map.unresolved_calls);
+        println!("unresolved_events {:#?}", map.unresolved_events);
+        println!("skipped_files {}", map.skipped_files);
+        println!("pattern_errors {:#?}", map.pattern_errors);
+        let n = |f: &dyn Fn(usize) -> bool| map.calls.iter().filter(|c| f(c.endpoints.len())).count();
+        println!("calls matching no endpoint {} one {} several {}", n(&|k| k == 0), n(&|k| k == 1), n(&|k| k > 1));
     }
 }

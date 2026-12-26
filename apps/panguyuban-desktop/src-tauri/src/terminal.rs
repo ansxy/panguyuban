@@ -489,7 +489,7 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn open_os_target(target: &str) -> Result<(), String> {
+pub(crate) fn open_os_target(target: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut cmd = std::process::Command::new("open");
     #[cfg(target_os = "windows")]
