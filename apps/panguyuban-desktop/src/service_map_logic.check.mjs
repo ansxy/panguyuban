@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { searchMap, visibleEdges, related } from "./service_map_logic.ts";
+import { searchMap, visibleEdges, related, spread } from "./service_map_logic.ts";
 
 const loc = (project, file, line, fn = null) => ({ project, file, line, function: fn });
 const map = {
@@ -92,5 +92,31 @@ assert.deepEqual(r.rows, []);
 assert.deepEqual([...r.projects].sort(), ["customers", "web-dashboard"]);
 r = related(map, { kind: "edge", from: "web-dashboard", to: "orders", edgeKind: "http" });
 assert.deepEqual(r.rows.map((x) => x.label), ["POST /orders"]);
+
+// outside systems: the calls that go to them
+const outside = {
+  ...map,
+  calls: [...map.calls, { method: "POST", path: "/charge", to: "var:PAYMENTS_BASE_URL", endpoints: [], loc: loc("orders", "src/pay.ts", 3, "charge") }],
+};
+r = related(outside, { kind: "project", name: "var:PAYMENTS_BASE_URL" });
+assert.deepEqual(r.rows.map((x) => [x.group, x.label]), [["Called by", "orders: POST /charge"]]);
+assert.deepEqual([...r.projects].sort(), ["orders", "var:PAYMENTS_BASE_URL"]);
+
+// spread: overlapping boxes separate, deterministic, no division by zero
+const stack = Array.from({ length: 40 }, () => ({ x: 5, y: 5, w: 90, h: 14 }));
+const placed = spread(stack, 1000, 600);
+assert.deepEqual(spread(stack, 1000, 600), placed);
+placed.forEach((a, i) =>
+  placed.forEach((b, j) => {
+    if (j <= i) return;
+    const apart = Math.abs(a.x - b.x) >= 90 + 14 - 0.01 || Math.abs(a.y - b.y) >= 14 + 16 - 0.01;
+    assert.ok(apart, `boxes ${i} and ${j} overlap`);
+  }),
+);
+assert.deepEqual(spread([], 1000, 600), []);
+assert.equal(spread([{ x: 3, y: 4, w: 10, h: 10 }], 1000, 600).length, 1);
+const two = spread([{ x: 0, y: 0, w: 50, h: 14 }, { x: 0, y: 0, w: 50, h: 14 }], 800, 400);
+assert.ok(two[0].x !== two[1].x || two[0].y !== two[1].y);
+for (const p of placed) assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y));
 
 console.log("service_map_logic.check.mjs passed");

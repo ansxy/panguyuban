@@ -2,7 +2,7 @@ import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from "r
 import cytoscape from "cytoscape";
 import { pickLocalPath, serviceMapLoad, serviceMapOpen, serviceMapScan } from "./api";
 import { shortPath } from "./Agents";
-import { related, searchMap, visibleEdges, type Hit, type Selection, type ServiceMap } from "./service_map_logic";
+import { related, searchMap, spread, visibleEdges, type Hit, type Selection, type ServiceMap } from "./service_map_logic";
 import { tokenColor } from "./theme";
 
 const ROOT_KEY = "panguyuban.serviceMap.root";
@@ -29,9 +29,10 @@ function graphStyle(): cytoscape.StylesheetJson {
       style: {
         label: "data(label)",
         shape: "round-rectangle",
-        width: "label",
-        height: "label",
-        padding: "8px",
+        // "label" sizing is deprecated and stops arrows from drawing; the width is measured once in the build.
+        width: "data(w)",
+        height: 14,
+        padding: "6px",
         "text-valign": "center",
         "text-halign": "center",
         "font-family": font,
@@ -44,13 +45,13 @@ function graphStyle(): cytoscape.StylesheetJson {
     },
     { selector: "node.outside", style: { "border-style": "dashed" } },
     { selector: "node.match", style: { "border-color": c("--color-accent"), "border-width": 2 } },
-    { selector: ".sel", style: { "border-color": c("--color-accent"), "border-width": 3, "line-color": c("--color-accent"), "target-arrow-color": c("--color-accent"), width: 3 } },
     {
       selector: "edge",
       style: {
         // bezier spreads two arrows between the same pair apart, so both can be clicked.
         "curve-style": "bezier",
-        width: 1.5,
+        width: 1.2,
+        opacity: 0.45,
         "target-arrow-shape": "triangle",
         "arrow-scale": 1,
         "line-color": c("--color-ink-2"),
@@ -69,7 +70,12 @@ function graphStyle(): cytoscape.StylesheetJson {
       selector: "edge.manual",
       style: { "line-style": "dashed", "line-color": c("--color-attention"), "target-arrow-color": c("--color-attention"), label: "data(note)" },
     },
+    // Rules apply in order, so these come after everything they override.
+    { selector: "edge.strong", style: { opacity: 1 } },
+    { selector: "edge.sel", style: { opacity: 1, width: 3, "line-color": c("--color-accent"), "target-arrow-color": c("--color-accent") } },
+    { selector: "node.sel", style: { "border-color": c("--color-accent"), "border-width": 3 } },
     { selector: ".dim", style: { opacity: 0.15 } },
+    { selector: ".hidden", style: { display: "none" } },
   ] as unknown as cytoscape.StylesheetJson;
 }
 
@@ -78,6 +84,34 @@ const perProject = (m: Record<string, number>) =>
   Object.entries(m)
     .map(([p, n]) => `${p} (${n})`)
     .join(", ");
+
+// Boxes that are linked go on concentric rings, then get pushed apart; the rest wait in rows below.
+function placeNodes(cy: cytoscape.Core) {
+  const W = cy.width();
+  const H = cy.height();
+  const linked = cy.nodes().filter((n) => n.degree(false) > 0);
+  const lone = cy.nodes().difference(linked).nodes();
+  const cols = Math.max(1, Math.floor(W / 150));
+  const rowsRoom = lone.length ? Math.ceil(lone.length / cols) * 34 + 44 : 0;
+  linked
+    .layout({
+      name: "concentric",
+      animate: false,
+      avoidOverlap: true,
+      concentric: (n: cytoscape.NodeSingular) => n.degree(false),
+      levelWidth: (ns: cytoscape.NodeCollection) => Math.max(1, ns.maxDegree(false) / 4),
+    } as cytoscape.LayoutOptions)
+    .run();
+  const nodes = linked.nodes().toArray();
+  const spots = spread(
+    nodes.map((n) => ({ ...n.position(), w: n.outerWidth(), h: n.outerHeight() })),
+    W,
+    Math.max(H - rowsRoom, 80),
+  );
+  nodes.forEach((n, i) => n.position(spots[i]));
+  const bottom = Math.max(0, ...spots.map((p) => p.y));
+  lone.nodes().forEach((n, i) => void n.position({ x: 40 + (i % cols) * 150 + 55, y: bottom + 44 + Math.floor(i / cols) * 34 }));
+}
 
 function selectionOf(hit: Hit): Selection {
   if (hit.kind === "project") return { kind: "project", name: hit.label };
@@ -96,59 +130,72 @@ export function ServiceMapView() {
   const deferredQuery = useDeferredValue(query);
   const [show, setShow] = useState({ http: true, events: true });
   const [sel, setSel] = useState<Selection | null>(null);
-  const rootRef = useRef(root);
-  rootRef.current = root;
+  // Bumped whenever the folder changes: a result from an older run is dropped and cannot touch the busy state.
+  const gen = useRef(0);
   const canvasRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<cytoscape.Core | null>(null);
+  // What the user has set by hand: a resize leaves their view alone, and Fit keeps boxes they dragged.
+  const held = useRef({ view: false, nodes: false });
+  const searchRef = useRef<HTMLInputElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  // Where the selection came from: a list row's key, or "canvas". Focus goes back there on Back or Escape.
+  const origin = useRef<string | null>(null);
+  const focusPending = useRef<"details" | "origin" | null>(null);
 
-  // Results for a folder that is no longer selected are dropped.
-  async function run(forRoot: string, job: () => Promise<ServiceMap | null>) {
+  // A new map can reorder endpoints and functions, so the selection goes with the old one.
+  function replaceMap(next: ServiceMap) {
+    setSel(null);
+    setMap(next);
+  }
+
+  async function run(job: () => Promise<ServiceMap | null>) {
+    const g = gen.current;
     try {
       const next = await job();
-      if (rootRef.current !== forRoot) return null;
+      if (gen.current !== g) return null;
       setError(null);
       return next;
     } catch (err) {
-      if (rootRef.current === forRoot) setError(String(err));
+      if (gen.current === g) setError(String(err));
       return null;
     }
   }
 
   async function scan(r = root) {
     if (!r) return;
+    const g = gen.current;
     setScanning(true);
-    const next = await run(r, () => serviceMapScan(r));
-    if (rootRef.current === r) {
-      setScanning(false);
-      if (next) setMap(next);
-    }
+    const next = await run(() => serviceMapScan(r));
+    if (gen.current !== g) return;
+    setScanning(false);
+    if (next) replaceMap(next);
   }
 
   // Task 5 calls this after a mapping change: the cache is resolved with the current mapping.
   async function reload() {
     if (!root) return;
-    const next = await run(root, () => serviceMapLoad(root));
-    if (next) setMap(next);
+    const next = await run(() => serviceMapLoad(root));
+    if (next) replaceMap(next);
   }
   void reload;
 
   useEffect(() => {
+    gen.current++;
     setMap(null);
     setSel(null);
     setError(null);
+    setScanning(false);
+    setLoading(false);
     if (!root) return;
+    const g = gen.current;
     setLoading(true);
-    let live = true;
     (async () => {
-      const cached = await run(root, () => serviceMapLoad(root));
-      if (!live) return;
+      const cached = await run(() => serviceMapLoad(root));
+      if (gen.current !== g) return;
       setLoading(false);
       if (cached) setMap(cached);
-      else if (rootRef.current === root) await scan(root);
+      else await scan(root);
     })();
-    return () => {
-      live = false;
-    };
   }, [root]);
 
   async function chooseFolder() {
@@ -162,24 +209,28 @@ export function ServiceMapView() {
     setRoot(picked);
   }
 
-  const edges = useMemo(() => (map ? visibleEdges(map, show) : []), [map, show]);
+  const visible = useMemo(() => (map ? new Set(visibleEdges(map, show).map(edgeId)) : new Set<string>()), [map, show]);
   const groups = useMemo(() => (map ? searchMap(map, deferredQuery) : []), [map, deferredQuery]);
   const detail = useMemo(() => (map && sel ? related(map, sel) : null), [map, sel]);
 
-  // Rebuild only when the map or the filters change; selection and search only toggle classes below.
+  // Built only when the map changes: the checkboxes, selection and search just toggle classes below,
+  // so zoom, pan and positions stay put.
   useEffect(() => {
     const el = canvasRef.current;
     if (!map || !el) return;
     const ids = new Set(map.projects);
-    edges.forEach((e) => [e.from, e.to].forEach((id) => ids.add(id)));
+    map.edges.forEach((e) => [e.from, e.to].forEach((id) => ids.add(id)));
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    const font = getComputedStyle(document.documentElement).getPropertyValue("--font-body").trim();
+    ctx.font = `12px ${font}`;
     const cy = cytoscape({
       container: el,
       elements: [
         ...[...ids].map((id) => ({
-          data: { id, label: nodeLabel(id) },
+          data: { id, label: nodeLabel(id), w: Math.ceil(ctx.measureText(nodeLabel(id)).width) + 2 },
           classes: map.projects.includes(id) ? "" : "outside",
         })),
-        ...edges.map((e) => ({
+        ...map.edges.map((e) => ({
           data: { id: edgeId(e), source: e.from, target: e.to, kind: e.kind, note: e.note ?? "" },
           classes: e.kind,
         })),
@@ -189,18 +240,24 @@ export function ServiceMapView() {
       minZoom: 0.1,
       maxZoom: 3,
     });
-    // Same input, same picture: circle first, then a fixed-start cose.
-    cy.layout({ name: "circle", animate: false }).run();
-    cy.layout({ name: "cose", randomize: false, animate: false, nodeDimensionsIncludeLabels: true } as cytoscape.LayoutOptions).run();
-    cy.fit(undefined, 30);
+    cyRef.current = cy;
+    held.current = { view: false, nodes: false };
+    fit();
+    cy.on("dragpan scrollzoom pinchzoom", () => void (held.current.view = true));
+    cy.on("dragfree", () => void (held.current = { view: true, nodes: true }));
     cy.on("tap", (ev) => {
+      origin.current = "canvas";
+      // The canvas cannot take focus itself; its wrapper can, so Escape is heard.
+      el.parentElement?.focus({ preventScroll: true });
       if (ev.target === cy) return setSel(null);
       if (ev.target.isNode()) return setSel({ kind: "project", name: ev.target.id() });
       const d = ev.target.data();
       setSel({ kind: "edge", from: d.source, to: d.target, edgeKind: d.kind });
     });
-    cyRef.current = cy;
-    const resize = new ResizeObserver(() => cy.resize());
+    const resize = new ResizeObserver(() => {
+      cy.resize();
+      if (!held.current.view) fit();
+    });
     resize.observe(el);
     const theme = new MutationObserver(() => cy.style(graphStyle()));
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
@@ -210,14 +267,15 @@ export function ServiceMapView() {
       cyRef.current = null;
       cy.destroy();
     };
-  }, [map, edges]);
+  }, [map]);
 
   useEffect(() => {
     const cy = cyRef.current;
     if (!cy || !map) return;
     const hits = new Set(groups.map((g) => g.project));
     cy.batch(() => {
-      cy.elements().removeClass("dim sel match");
+      cy.elements().removeClass("dim sel match strong");
+      cy.edges().forEach((e) => void e.toggleClass("hidden", !visible.has(e.id())));
       cy.nodes().forEach((n) => void (hits.has(n.id()) && n.addClass("match")));
       if (!sel || !detail) return;
       const keep = new Set(detail.projects);
@@ -227,16 +285,50 @@ export function ServiceMapView() {
       cy.edges().forEach((e) => {
         const inSet = keep.has(e.source().id()) && keep.has(e.target().id());
         const ok = picked ? e.id() === picked : sel.kind === "project" ? e.source().id() === sel.name || e.target().id() === sel.name : inSet;
-        if (ok) e.removeClass("dim");
+        if (!ok) return;
+        e.removeClass("dim").addClass("strong");
         if (e.id() === picked) e.addClass("sel");
       });
       if (sel.kind === "project") cy.getElementById(sel.name).addClass("sel");
     });
-  }, [map, edges, sel, detail, groups]);
+  }, [map, visible, sel, detail, groups]);
+
+  // Focus follows the selection: to the details heading when something is chosen, back to where it
+  // came from when it is cleared.
+  useEffect(() => {
+    const want = focusPending.current;
+    if (!want) return;
+    focusPending.current = null;
+    if (want === "details") return headingRef.current?.focus();
+    const o = origin.current;
+    const row = o && o !== "canvas" ? [...document.querySelectorAll<HTMLElement>("[data-sm-key]")].find((r) => r.dataset.smKey === o) : null;
+    (row ?? (o === "canvas" ? canvasRef.current?.parentElement : searchRef.current))?.focus();
+  }, [sel]);
+
+  function pick(next: Selection, key: string) {
+    origin.current = key;
+    focusPending.current = "details";
+    setSel(next);
+  }
+
+  function clear() {
+    focusPending.current = "origin";
+    setSel(null);
+  }
+
+  // Lay the boxes out for the space there is now (the dock can be maximized), then show all of them.
+  function fit() {
+    const cy = cyRef.current;
+    if (!cy || !cy.width() || !cy.height()) return;
+    held.current.view = false;
+    if (!held.current.nodes) placeNodes(cy);
+    cy.fit(undefined, 20);
+  }
 
   function zoom(factor: number) {
     const cy = cyRef.current;
     if (!cy) return;
+    held.current.view = true;
     cy.zoom({ level: cy.zoom() * factor, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
   }
 
@@ -266,8 +358,8 @@ export function ServiceMapView() {
     return (
       <>
         <div className="sm-side-head">
-          <h2>{title(s)}</h2>
-          <button type="button" className="btn" onClick={() => setSel(null)}>
+          <h2 ref={headingRef} tabIndex={-1}>{title(s)}</h2>
+          <button type="button" className="btn" onClick={clear}>
             Back
           </button>
         </div>
@@ -301,7 +393,12 @@ export function ServiceMapView() {
   const eventsLost = map ? Object.values(map.unresolvedEvents).reduce((a, b) => a + b, 0) : 0;
 
   return (
-    <main className="main-stage main-stage--single" onKeyDown={(e) => e.key === "Escape" && setSel(null)}>
+    <main className="main-stage main-stage--single" onKeyDown={(e) => {
+        // Only a selection is cleared; the dock and the terminals never see this Escape.
+        if (e.key !== "Escape" || !sel) return;
+        e.stopPropagation();
+        clear();
+      }}>
       <section className="pane sm-page" aria-label="Service map">
         <div className="sm-bar">
           <button type="button" className="btn" onClick={() => void chooseFolder()} title={root ?? undefined}>
@@ -311,6 +408,7 @@ export function ServiceMapView() {
             {busy ? "Scanning…" : "Rescan"}
           </button>
           <input
+            ref={searchRef}
             type="search"
             className="input-field sm-search"
             placeholder="Search function, endpoint, topic…"
@@ -344,15 +442,17 @@ export function ServiceMapView() {
             <div className="sm-body">
               <div className="sm-canvas-wrap">
                 <div
-                  ref={canvasRef}
-                  className="sm-canvas"
+                  className="sm-canvas-focus"
+                  tabIndex={-1}
                   role="group"
                   aria-label="Graph of how the projects connect. The list beside it has the same projects and details."
-                />
+                >
+                  <div ref={canvasRef} className="sm-canvas" />
+                </div>
                 <div className="sm-zoom">
                   <button type="button" className="btn" aria-label="Zoom in" onClick={() => zoom(1.25)}>+</button>
                   <button type="button" className="btn" aria-label="Zoom out" onClick={() => zoom(0.8)}>−</button>
-                  <button type="button" className="btn" aria-label="Fit map to view" onClick={() => cyRef.current?.fit(undefined, 30)}>Fit</button>
+                  <button type="button" className="btn" aria-label="Fit map to view" onClick={fit}>Fit</button>
                 </div>
               </div>
               <aside className="sm-side" aria-label="Details">
@@ -368,7 +468,12 @@ export function ServiceMapView() {
                         <ul className="sm-list">
                           {g.hits.map((h) => (
                             <li key={`${h.kind}${h.index}`}>
-                              <button type="button" className="sm-row" onClick={() => setSel(selectionOf(h))}>
+                              <button
+                                type="button"
+                                className="sm-row"
+                                data-sm-key={`${h.kind}${h.index}`}
+                                onClick={() => pick(selectionOf(h), `${h.kind}${h.index}`)}
+                              >
                                 <span>{h.label}</span>
                                 <span className="sm-loc">{h.kind}</span>
                               </button>
@@ -384,7 +489,7 @@ export function ServiceMapView() {
                     <ul className="sm-list">
                       {map.projects.map((p) => (
                         <li key={p}>
-                          <button type="button" className="sm-row" onClick={() => setSel({ kind: "project", name: p })}>
+                          <button type="button" className="sm-row" data-sm-key={`project${p}`} onClick={() => pick({ kind: "project", name: p }, `project${p}`)}>
                             {p}
                           </button>
                         </li>

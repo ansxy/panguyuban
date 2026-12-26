@@ -126,7 +126,16 @@ export function related(map: ServiceMap, sel: Selection): { projects: string[]; 
     events.forEach((e) =>
       rows.push({ group: e.kind === "publish" ? "Publishes" : "Subscribes", label: e.topic, loc: e.loc }),
     );
-  if (sel.kind === "project") {
+  if (sel.kind === "project" && !map.projects.includes(sel.name)) {
+    // An outside system (`external:` or `var:`): who calls it.
+    projects.add(sel.name);
+    map.calls
+      .filter((c) => c.to === sel.name)
+      .forEach((c) => {
+        projects.add(c.loc.project);
+        rows.push({ group: "Called by", label: `${c.loc.project}: ${callLabel(c)}`, loc: c.loc });
+      });
+  } else if (sel.kind === "project") {
     projects.add(sel.name);
     map.edges.forEach((e) => {
       if (e.from === sel.name) projects.add(e.to);
@@ -185,4 +194,53 @@ export function related(map: ServiceMap, sel: Selection): { projects: string[]; 
       });
   }
   return { projects: [...projects], rows };
+}
+
+type Box = { x: number; y: number; w: number; h: number };
+
+/**
+ * Stretch box centres over the canvas (minus a margin), then push overlapping boxes apart.
+ * Same input, same output. Each box counts as w+14 by h+16 so names keep some air.
+ */
+export function spread(boxes: Box[], width: number, height: number, margin = 40): { x: number; y: number }[] {
+  if (boxes.length === 0) return [];
+  const lo = (k: "x" | "y") => Math.min(...boxes.map((b) => b[k]));
+  const hi = (k: "x" | "y") => Math.max(...boxes.map((b) => b[k]));
+  const fit = (v: number, k: "x" | "y", size: number) => {
+    const span = hi(k) - lo(k);
+    const room = Math.max(0, size - 2 * margin);
+    return span === 0 ? size / 2 : margin + ((v - lo(k)) / span) * room;
+  };
+  // A golden-angle offset per box, so boxes stacked on one point leave in different directions.
+  const p = boxes.map((b, i) => ({
+    x: fit(b.x, "x", width) + Math.cos(i * 2.4) * Math.sqrt(i) * 30,
+    y: fit(b.y, "y", height) + Math.sin(i * 2.4) * Math.sqrt(i) * 30,
+  }));
+  for (let pass = 0; pass < 400; pass++) {
+    let moved = false;
+    for (let i = 0; i < p.length; i++) {
+      for (let j = i + 1; j < p.length; j++) {
+        const W = (boxes[i].w + boxes[j].w) / 2 + 14;
+        const H = (boxes[i].h + boxes[j].h) / 2 + 16;
+        const dx = p[j].x - p[i].x;
+        const dy = p[j].y - p[i].y;
+        const ox = W - Math.abs(dx);
+        const oy = H - Math.abs(dy);
+        if (ox <= 1e-6 || oy <= 1e-6) continue;
+        // Identical centres have no direction, so the later box goes right or down.
+        if (ox <= oy) {
+          const s = (dx < 0 ? -1 : 1) * (ox / 2 + 1e-3);
+          p[i].x -= s;
+          p[j].x += s;
+        } else {
+          const s = (dy < 0 ? -1 : 1) * (oy / 2 + 1e-3);
+          p[i].y -= s;
+          p[j].y += s;
+        }
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  return p;
 }

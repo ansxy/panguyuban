@@ -63,9 +63,11 @@
   background: var(--color-paper);
   overflow: hidden;
 }
+.sm-canvas-focus,
 .sm-canvas {
   position: absolute;
   inset: 0;
+  outline: none;
 }
 .sm-zoom {
   position: absolute;
@@ -142,12 +144,13 @@
 
 /* Narrow dock: the side panel goes under the map. */
 @container (max-width: 900px) {
+  /* About half the height for the map; the list scrolls in the rest. */
   .sm-body {
     grid-template-columns: minmax(0, 1fr);
-    min-height: 0;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    min-height: 560px;
   }
   .sm-canvas-wrap {
-    height: 60vh;
-    min-height: 320px;
+    min-height: 0;
   }
 }
