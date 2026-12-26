@@ -148,13 +148,22 @@ fn compile(rule: &PatternRule, lang: SupportLang) -> Result<Vec<Pattern>, String
             texts.push(format!("{head}{end}"));
         }
     }
-    texts
-        .iter()
-        .map(|t| match Pattern::try_new(t, lang) {
-            Ok(p) if !p.has_error() => Ok(p),
-            _ => Err(format!("Pattern '{}' is not valid code", rule.pattern)),
-        })
-        .collect()
+    // A bare `os.Getenv($TARGET)` parses as junk in Go, so each Go text also gets a copy inside
+    // a function. A text is valid when either form parses cleanly.
+    let go = matches!(lang, SupportLang::Go);
+    let mut out = Vec::new();
+    for t in &texts {
+        let before = out.len();
+        out.extend(Pattern::try_new(t, lang).ok().filter(|p| !p.has_error()));
+        if go {
+            let wrapped = format!("func _() {{ {t} }}");
+            out.extend(Pattern::contextual(&wrapped, "call_expression", lang).ok().filter(|p| !p.has_error()));
+        }
+        if out.len() == before {
+            return Err(format!("Pattern '{}' is not valid code", rule.pattern));
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -352,15 +361,6 @@ fn build_rules(mapping: &Mapping, errors: &mut Vec<String>) -> Vec<Vec<Rule>> {
             } else {
                 compile(&r, LANGS[li])
             };
-            // A bare `os.Getenv($TARGET)` parses as junk in Go, so it also gets one inside a function.
-            // ponytail: only the pattern as written, a `, $$$` tail gets no extra variant here.
-            let pats = pats.map(|mut v| {
-                if li == 3 {
-                    let wrapped = format!("func _() {{ {} }}", r.pattern);
-                    v.extend(Pattern::contextual(&wrapped, "call_expression", LANGS[li]));
-                }
-                v
-            });
             match pats {
                 Ok(pats) => out[li].push(Rule {
                     kind: r.kind,
@@ -971,6 +971,23 @@ mod tests {
             let n: usize = pats.iter().map(|p| root.root().find_all(p).count()).sum();
             assert_eq!(n, want, "{src}");
         }
+    }
+
+    #[test]
+    fn go_optional_tail() {
+        let go = |p: &str| PatternRule { kind: Kind::Call, pattern: p.into(), lang: Lang::Go, method: None };
+        let pats = compile(&go("client.Get($PATH, $$$)"), SupportLang::Go).unwrap();
+        let src = "package main\nfunc f() {\n\tclient.Get(\"/a\")\n\tclient.Get(\"/a\", opts)\n}\n";
+        let doc = SupportLang::Go.ast_grep(src);
+        let mut seen = std::collections::HashSet::new();
+        for p in &pats {
+            for m in doc.root().find_all(p) {
+                seen.insert((m.get_node().range().start, m.get_node().range().end));
+            }
+        }
+        assert_eq!(seen.len(), 2);
+        assert!(compile(&go("client.Get(($PATH"), SupportLang::Go).is_err());
+        assert!(compile(&go("os.Getenv($PATH)"), SupportLang::Go).is_ok());
     }
 
     #[test]
