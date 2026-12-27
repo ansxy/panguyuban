@@ -124,6 +124,28 @@ A git-backed HTTP client workbench (default workspace: `~/Documents/Panguyuban/R
 
 ![Requests](docs/screenshots/requests.png)
 
+#### Service map
+
+Shows how the projects in one folder connect. Choose the folder that contains your repos, and it reads the code (TypeScript, JavaScript, Go and Python) and draws an arrow for every HTTP call and event between them.
+
+- **Map:** solid arrows are HTTP calls, dotted arrows are events, dashed boxes are systems outside the folder. Click a project or an arrow to see the endpoints, calls and topics behind it, and click any of those to open the file at its line.
+- **Search:** find a function, endpoint or topic across every project, then see where it is defined, who calls it, and who publishes or subscribes.
+- **Mapping:** when a base URL variable has no known project, pick the project it points to. You can also draw links by hand, leave folders out, and add **code patterns** for your own HTTP or event helpers. A pattern looks like the code it finds, and **Test** shows its matches before you save:
+
+  | Finds | Pattern |
+  | --- | --- |
+  | an HTTP call | `this.call($PATH, $$$)` |
+  | the base URL a client uses | `super(process.env.$TARGET, $$$)` |
+  | an endpoint | `this.addRoute($METHOD, $PATH, $$$)` |
+  | an event being published | `this.bus.publish(TOPICS.$TOPIC, $$$)` |
+
+- **Sharing:** the mapping is one file, `.panguyuban/service-map.json` in the folder you chose. Copy or commit it and a teammate gets the same map.
+- **Private:** the scan runs on your machine, makes no network calls and never opens `.env` files. A connection it cannot work out is listed, not guessed.
+
+Express-style routes, NestJS decorators, `fetch` and `axios` work without any mapping.
+
+![Service map](docs/screenshots/service-map.png)
+
 #### Utilities
 
 Local, offline tools that run entirely on your machine:
@@ -136,7 +158,7 @@ Local, offline tools that run entirely on your machine:
 
 ### Workspace modes, themes & settings
 
-- **Onboarding and workspace modes:** pick **Developer** (full workspace with Spaces, Pull requests, Agents, Runtime, Requests, and Memory) or **Non-Developer** (calm workspace with Overview, Meetings, Tickets, Prototypes, Design, and Utilities) on first launch, and switch anytime in Settings.
+- **Onboarding and workspace modes:** pick **Developer** (full workspace with Spaces, Pull requests, Agents, Runtime, Requests, Service map, and Memory) or **Non-Developer** (calm workspace with Overview, Meetings, Tickets, Prototypes, Design, and Utilities) on first launch, and switch anytime in Settings.
 - **Feature toggles:** switch individual sections and background pollers on or off in **Settings → Features**.
 - **Appearance:** 5 built-in colour themes — *Console* (default), *Dracula*, *Gruvbox*, *Nord*, and *Tokyo Night* — with synchronized terminal palettes.
 - **Providers:** add OpenAI-compatible providers (OpenRouter, a Claude API key, or local servers) with API keys stored in the system keychain.
@@ -228,6 +250,9 @@ The first build compiles all the Rust dependencies and takes a few minutes.
   `.panguyuban/runs/`
 - Requests collections (git-backed): `~/Documents/Panguyuban/Requests` by default (configurable
   in the Requests sidebar)
+- Service map: your mapping in `.panguyuban/service-map.json` inside the folder you chose. What the
+  scan read (project, function, endpoint and topic names, and where they are) is kept in `service-map/`
+  next to `state.db`
 - `pangu` run records: `runs/` next to `state.db`
 - Window layout, theme, mode, feature toggles and per-ticket project picks: the app's local storage
 
