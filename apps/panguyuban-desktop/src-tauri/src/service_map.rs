@@ -485,6 +485,25 @@ fn match_endpoints(call_path: &str, method: &str, endpoints: &[(usize, &Endpoint
             out.push(i);
         }
     }
+    if !out.is_empty() || cs.len() < 2 || cs.iter().all(|c| *c == ":p") {
+        return out;
+    }
+    // Nothing fits, so the start of the path may be in a variable (`${this.base}/items/list`): then the
+    // call is the ending of the endpoint. Used only when a single endpoint path fits.
+    let mut path = None;
+    for &(i, e) in endpoints {
+        let norm = placeholders(&e.path);
+        let fits = (method.is_empty() || e.method.is_empty() || e.method == method)
+            && e.path.starts_with('/')
+            && norm.ends_with(&placeholders(call_path));
+        if !fits {
+            continue;
+        }
+        if path.get_or_insert_with(|| norm.clone()) != &norm {
+            return Vec::new();
+        }
+        out.push(i);
+    }
     out
 }
 
@@ -1375,6 +1394,23 @@ class OrderService {
         assert_eq!(matched(&l, "/v1/internal/order/:p", ""), vec![1]);
     }
 
+    // `${this.base}/items/list`: the start of the path is in a variable, so only its end is known.
+    #[test]
+    fn unknown_start_matches_one_endpoint() {
+        let l = [("GET", "/internal/order/items/list"), ("POST", "/internal/order/:id/expire"), ("GET", "/internal/customer/:id")];
+        assert_eq!(matched(&l, "/items/list", "GET"), vec![0]);
+        assert_eq!(matched(&l, "/:p/expire", "POST"), vec![1]);
+        assert_eq!(matched(&l, "/:p/expire", "GET"), Vec::<usize>::new());
+        // One segment says too little, and a literal is not taken for an id.
+        assert_eq!(matched(&l, "/list", "GET"), Vec::<usize>::new());
+        assert_eq!(matched(&l, "/customer/export", "GET"), Vec::<usize>::new());
+        // Two different endpoints fit: not guessed. The same path twice (two API versions) is listed.
+        let two = [("GET", "/a/items/list"), ("GET", "/b/items/list")];
+        assert_eq!(matched(&two, "/items/list", "GET"), Vec::<usize>::new());
+        let versions = [("GET", "/a/items/list"), ("GET", "/a/items/list")];
+        assert_eq!(matched(&versions, "/items/list", "GET"), vec![0, 1]);
+    }
+
     #[test]
     fn method_breaks_ties() {
         let l = [("GET", "/a/:id"), ("POST", "/a/:id")];
@@ -1754,6 +1790,10 @@ class B extends Client {
         println!("skipped_files {}", map.skipped_files);
         println!("pattern_errors {:#?}", map.pattern_errors);
         let n = |f: &dyn Fn(usize) -> bool| map.calls.iter().filter(|c| f(c.endpoints.len())).count();
+        // For checking arrows against the code by hand.
+        if let Ok(out) = std::env::var("SERVICE_MAP_OUT") {
+            std::fs::write(out, serde_json::to_vec(&map).unwrap()).unwrap();
+        }
         println!("calls matching no endpoint {} one {} several {}", n(&|k| k == 0), n(&|k| k == 1), n(&|k| k > 1));
     }
 }

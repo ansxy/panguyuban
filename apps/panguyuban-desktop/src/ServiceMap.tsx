@@ -374,6 +374,7 @@ export function ServiceMapView() {
         </div>
         {s.kind === "edge" && s.edgeKind === "manual" && <p className="sm-muted">{note ? `Manual link: ${note}` : "Manual link"}</p>}
         {unmapped && unmappedRow(unmapped)}
+        {s.kind === "endpoint" && rows.length === 1 && <p className="sm-muted">No calls to it found in this folder.</p>}
         {rows.length === 0 && s.kind !== "edge" && <p className="sm-muted">Nothing found for this.</p>}
         {order.map((g) => (
           <section key={g} aria-label={g}>
@@ -492,7 +493,7 @@ export function ServiceMapView() {
                                 onClick={() => pick(selectionOf(h), `${h.kind}${h.index}`)}
                               >
                                 <span>{h.label}</span>
-                                <span className="sm-loc">{h.kind}</span>
+                                <span className="sm-loc">{h.loc && h.kind !== "topic" ? `${h.kind}, ${h.loc.file}:${h.loc.line}` : h.kind}</span>
                               </button>
                             </li>
                           ))}

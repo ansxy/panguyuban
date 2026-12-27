@@ -165,6 +165,7 @@ export function related(map: ServiceMap, sel: Selection): { projects: string[]; 
     const ep = map.endpoints[sel.index];
     if (ep) {
       projects.add(ep.loc.project);
+      rows.push({ group: "Defined in", label: callLabel(ep), loc: ep.loc });
       map.calls
         .filter((c) => c.endpoints.includes(sel.index))
         .forEach((c) => {
@@ -176,6 +177,7 @@ export function related(map: ServiceMap, sel: Selection): { projects: string[]; 
     const fn = map.functions[sel.index];
     if (fn) {
       projects.add(fn.loc.project);
+      rows.push({ group: "Defined in", label: fn.name, loc: fn.loc });
       const inside = (l: Loc) => l.project === fn.loc.project && l.file === fn.loc.file && l.function === fn.name;
       map.calls
         .filter((c) => inside(c.loc))

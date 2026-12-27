@@ -76,13 +76,15 @@ assert.deepEqual(visibleEdges(map, { http: false, events: true }).map((e) => e.k
 // related
 let r = related(map, { kind: "endpoint", index: 0 });
 assert.deepEqual([...r.projects].sort(), ["customers", "orders"]);
-assert.equal(r.rows.length, 1);
-assert.equal(r.rows[0].label, "getCustomer");
+assert.deepEqual(r.rows.map((x) => x.group), ["Defined in", "Called by"]);
+assert.deepEqual(r.rows[0].loc, map.endpoints[0].loc);
+assert.equal(r.rows[1].label, "getCustomer");
 r = related(map, { kind: "topic", topic: "ORDER_PAID" });
 assert.deepEqual([...new Set(r.rows.map((x) => x.group))].sort(), ["Publishes", "Subscribes"]);
 r = related(map, { kind: "function", index: 0 });
-assert.equal(r.rows.length, 1);
-assert.equal(r.rows[0].label, "GET /internal/customer/:p");
+assert.deepEqual(r.rows.map((x) => x.group), ["Defined in", "Calls"]);
+assert.deepEqual(r.rows[0].loc, map.functions[0].loc);
+assert.equal(r.rows[1].label, "GET /internal/customer/:p");
 r = related(map, { kind: "edge", from: "orders", to: "customers", edgeKind: "http" });
 assert.deepEqual(r.rows.map((x) => x.group), ["Calls"]);
 r = related(map, { kind: "edge", from: "orders", to: "customers", edgeKind: "event" });
