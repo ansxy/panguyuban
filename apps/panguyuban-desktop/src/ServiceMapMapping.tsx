@@ -209,7 +209,8 @@ const EMPTY = { kind: "call" as PatternKind, lang: "ts" as keyof typeof LANGS, m
 
 function Patterns({ root, map, store, disabled }: { root: string; map: ServiceMap | null; store: MappingStore; disabled: boolean }) {
   const [draft, setDraft] = useState(EMPTY);
-  const [editing, setEditing] = useState<number | null>(null);
+  // The pattern being edited, not its place in the list: the file can change by hand meanwhile.
+  const [editing, setEditing] = useState<PatternRule | null>(null);
   const [testing, setTesting] = useState(false);
   // Kept with the draft it belongs to: any edit makes it stale, so an untested pattern cannot be saved.
   const [tested, setTested] = useState<{ key: string; result: PatternTest | null; error: string | null } | null>(null);
@@ -238,8 +239,12 @@ function Patterns({ root, map, store, disabled }: { root: string; map: ServiceMa
   }
 
   async function add() {
-    const at = editing;
-    if (await store.save((m) => ({ ...m, patterns: at === null ? [...m.patterns, rule] : m.patterns.map((p, i) => (i === at ? rule : p)) }))) reset();
+    const same = JSON.stringify(editing);
+    const saved = await store.save((m) => {
+      const at = editing ? m.patterns.findIndex((p) => JSON.stringify(p) === same) : -1;
+      return { ...m, patterns: at < 0 ? [...m.patterns, rule] : m.patterns.map((p, i) => (i === at ? { ...p, method: undefined, ...rule } : p)) };
+    });
+    if (saved) reset();
   }
 
   return (
@@ -264,7 +269,7 @@ function Patterns({ root, map, store, disabled }: { root: string; map: ServiceMa
               aria-label={`Edit pattern ${p.match}`}
               onClick={() => {
                 setDraft({ kind: p.kind, lang: p.lang ?? "ts", match: p.match, method: p.method ?? "" });
-                setEditing(i);
+                setEditing(p);
               }}
             >
               Edit
@@ -443,7 +448,7 @@ export function MappingPanel({ root, map, store, disabled }: { root: string; map
           onSubmit={async (e) => {
             e.preventDefault();
             const next = { from, to, ...(link.note.trim() ? { note: link.note.trim() } : {}) };
-            if (await store.save((m) => ({ ...m, links: [...m.links.filter((l) => !same(l, next)), next] }))) setLink({ from: "", to: "", note: "" });
+            if (await store.save((m) => ({ ...m, links: [...m.links.filter((l) => !same(l, next)), { ...m.links.find((l) => same(l, next)), note: undefined, ...next }] }))) setLink({ from: "", to: "", note: "" });
           }}
         >
           <TargetPicker label="From" value={link.from} projects={projects} externals={externals} onChange={(v) => setLink({ ...link, from: v })} />

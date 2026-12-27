@@ -46,7 +46,11 @@ export type Selection =
   | { kind: "edge"; from: string; to: string; edgeKind: Edge["kind"] }
   | { kind: "endpoint" | "function"; index: number }
   | { kind: "topic"; topic: string };
-export type DetailRow = { group: string; label: string; loc: Loc };
+/** `loc` is null for a manual link: there is no code to open. */
+export type DetailRow = { group: string; label: string; loc: Loc | null };
+
+/** Graph ids are a project name, `external:<label>` or `var:<VARIABLE>`; people see the name. */
+export const nodeLabel = (id: string) => id.replace(/^(external|var):/, "");
 
 const isParam = (seg: string) => seg.startsWith(":") || seg.startsWith("{");
 const segs = (p: string) => p.split("/").filter(Boolean);
@@ -66,16 +70,21 @@ function pathMatches(endpoint: string, url: string[]): boolean {
   return literal > 0;
 }
 
-export function searchMap(map: ServiceMap, query: string, limit = 200): { project: string; hits: Hit[] }[] {
+export const SEARCH_LIMIT = 200;
+
+export function searchMap(map: ServiceMap, query: string): { project: string; hits: Hit[] }[] {
   const q = query.trim().toLowerCase();
   if (!q) return [];
   const words = q.split(/\s+/);
-  const url = q.startsWith("/") ? segs(q.split(/[?#]/)[0].toLowerCase()) : null;
+  // `/v1/orders/5`, also as copied from a log: `GET https://api.example.com/v1/orders/5?x=1`.
+  const pasted = q.match(/^(?:(get|post|put|patch|delete)\s+)?(?:https?:\/\/[^/\s]+)?(\/[^\s?#]*)\S*$/);
+  const url = pasted ? segs(pasted[2]) : null;
   // 0 exact, 1 prefix, 2 anywhere; null no match. `names` are the forms an exact or prefix hit may use.
-  const score = (text: string, names: string[], urlPath?: string): number | null => {
+  const score = (text: string, names: string[], urlPath?: string, method = ""): number | null => {
     const t = text.toLowerCase();
     const plain = words.every((w) => t.includes(w));
-    const byUrl = url !== null && urlPath !== undefined && pathMatches(urlPath.toLowerCase(), url);
+    const sameMethod = !pasted?.[1] || !method || method.toLowerCase() === pasted[1];
+    const byUrl = url !== null && urlPath !== undefined && sameMethod && pathMatches(urlPath.toLowerCase(), url);
     if (!plain && !byUrl) return null;
     const n = names.map((x) => x.toLowerCase());
     if (n.includes(q)) return 0;
@@ -86,7 +95,7 @@ export function searchMap(map: ServiceMap, query: string, limit = 200): { projec
   map.projects.forEach((p, i) => add(p, score(p, [p]), { kind: "project", label: p, index: i, loc: null }));
   map.endpoints.forEach((e, i) => {
     const label = `${e.method} ${e.path}`.trim();
-    add(e.loc.project, score(label, [label, e.path], e.path), { kind: "endpoint", label, index: i, loc: e.loc });
+    add(e.loc.project, score(label, [label, e.path], e.path, e.method), { kind: "endpoint", label, index: i, loc: e.loc });
   });
   const seen = new Set<string>();
   map.events.forEach((e, i) => {
@@ -106,7 +115,7 @@ export function searchMap(map: ServiceMap, query: string, limit = 200): { projec
   // Array sort is stable, so equal scores keep scan order.
   found.sort((a, b) => a.score - b.score);
   const groups = new Map<string, Hit[]>();
-  for (const f of found.slice(0, limit)) {
+  for (const f of found.slice(0, SEARCH_LIMIT)) {
     if (!groups.has(f.project)) groups.set(f.project, []);
     groups.get(f.project)!.push(f.hit);
   }
@@ -126,28 +135,42 @@ export function related(map: ServiceMap, sel: Selection): { projects: string[]; 
     events.forEach((e) =>
       rows.push({ group: e.kind === "publish" ? "Publishes" : "Subscribes", label: e.topic, loc: e.loc }),
     );
-  if (sel.kind === "project" && !map.projects.includes(sel.name)) {
-    // An outside system (`external:` or `var:`): who calls it.
-    projects.add(sel.name);
+  if (sel.kind === "project") {
+    // A project, or an outside system (`external:` or `var:`), which only has callers and links.
+    const { name } = sel;
+    projects.add(name);
+    map.edges.forEach((e) => {
+      if (e.from === name) projects.add(e.to);
+      if (e.to === name) projects.add(e.from);
+    });
+    map.endpoints
+      .filter((e) => e.loc.project === name)
+      .forEach((e) => rows.push({ group: "Endpoints", label: callLabel(e), loc: e.loc }));
     map.calls
-      .filter((c) => c.to === sel.name)
+      .filter((c) => c.loc.project === name)
+      .forEach((c) => rows.push({ group: "Calls", label: `${callLabel(c)} → ${nodeLabel(c.to)}`, loc: c.loc }));
+    map.calls
+      .filter((c) => c.to === name && c.loc.project !== name)
       .forEach((c) => {
         projects.add(c.loc.project);
         rows.push({ group: "Called by", label: `${c.loc.project}: ${callLabel(c)}`, loc: c.loc });
       });
-  } else if (sel.kind === "project") {
-    projects.add(sel.name);
-    map.edges.forEach((e) => {
-      if (e.from === sel.name) projects.add(e.to);
-      if (e.to === sel.name) projects.add(e.from);
-    });
-    map.endpoints
-      .filter((e) => e.loc.project === sel.name)
-      .forEach((e) => rows.push({ group: "Endpoints", label: callLabel(e), loc: e.loc }));
-    map.calls
-      .filter((c) => c.loc.project === sel.name)
-      .forEach((c) => rows.push({ group: "Calls", label: callLabel(c), loc: c.loc }));
-    eventRows(map.events.filter((e) => e.loc.project === sel.name));
+    const others = (kind: MapEvent["kind"], topic: string) =>
+      [...new Set(map.events.filter((e) => e.kind === kind && e.topic === topic && e.loc.project !== name).map((e) => e.loc.project))].join(", ");
+    map.events
+      .filter((e) => e.loc.project === name)
+      .forEach((e) => {
+        const publish = e.kind === "publish";
+        const other = others(publish ? "subscribe" : "publish", e.topic);
+        rows.push({
+          group: publish ? "Publishes" : "Subscribes",
+          label: !other ? e.topic : publish ? `${e.topic} → ${other}` : `${e.topic}, from ${other}`,
+          loc: e.loc,
+        });
+      });
+    map.edges
+      .filter((e) => e.kind === "manual" && (e.from === name || e.to === name))
+      .forEach((e) => rows.push({ group: "Manual links", label: `${nodeLabel(e.from)} → ${nodeLabel(e.to)}${e.note ? `: ${e.note}` : ""}`, loc: null }));
   } else if (sel.kind === "edge") {
     projects.add(sel.from).add(sel.to);
     if (sel.edgeKind === "http")

@@ -1859,7 +1859,7 @@ export function App(): React.JSX.Element {
 
           {dataState === "full" && viewSection === "requests" && <RequestsView requests={requests} />}
 
-          {dataState === "full" && viewSection === "servicemap" && (
+          {dataState !== "loading" && viewSection === "servicemap" && (
             <Suspense fallback={null}>
               <ServiceMapView />
             </Suspense>

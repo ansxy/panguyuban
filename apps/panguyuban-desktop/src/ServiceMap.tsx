@@ -3,7 +3,7 @@ import cytoscape from "cytoscape";
 import { pickLocalPath, serviceMapLoad, serviceMapOpen, serviceMapScan } from "./api";
 import { shortPath } from "./Agents";
 import { MappingAlert, MappingPanel, UnmappedRow, useMapping } from "./ServiceMapMapping";
-import { related, searchMap, spread, visibleEdges, type Hit, type Selection, type ServiceMap, type Unmapped } from "./service_map_logic";
+import { nodeLabel, related, SEARCH_LIMIT, searchMap, spread, visibleEdges, type DetailRow, type Hit, type Selection, type ServiceMap, type Unmapped } from "./service_map_logic";
 import { tokenColor } from "./theme";
 
 const ROOT_KEY = "panguyuban.serviceMap.root";
@@ -16,8 +16,6 @@ function savedRoot(): string | null {
   }
 }
 
-// Node ids are a project name, `external:<label>` or `var:<VARIABLE>`.
-const nodeLabel = (id: string) => id.replace(/^(external|var):/, "");
 const edgeId = (e: { from: string; to: string; kind: string }) => `${e.from}\0${e.to}\0${e.kind}`;
 const KIND_LABEL = { http: "HTTP calls", event: "events", manual: "manual link" } as const;
 
@@ -86,6 +84,13 @@ const perProject = (m: Record<string, number>) =>
     .map(([p, n]) => `${p} (${n})`)
     .join(", ");
 
+// Box widths follow the names in the theme's font.
+function measure(cy: cytoscape.Core) {
+  const ctx = document.createElement("canvas").getContext("2d")!;
+  ctx.font = `12px ${getComputedStyle(document.documentElement).getPropertyValue("--font-body").trim()}`;
+  cy.nodes().forEach((n) => void n.data("w", Math.ceil(ctx.measureText(n.data("label")).width) + 2));
+}
+
 // Boxes that are linked go on concentric rings, then get pushed apart; the rest wait in rows below.
 function placeNodes(cy: cytoscape.Core) {
   const W = cy.width();
@@ -112,6 +117,18 @@ function placeNodes(cy: cytoscape.Core) {
   nodes.forEach((n, i) => n.position(spots[i]));
   const bottom = Math.max(0, ...spots.map((p) => p.y));
   lone.nodes().forEach((n, i) => void n.position({ x: 40 + (i % cols) * 150 + 55, y: bottom + 44 + Math.floor(i / cols) * 34 }));
+}
+
+function DetailItem({ row: { label, loc }, open }: { row: DetailRow; open: (project: string, file: string, line: number) => Promise<void> }) {
+  if (!loc) return <p className="sm-plain">{label}</p>;
+  return (
+    <button type="button" className="sm-row" onClick={() => void open(loc.project, loc.file, loc.line)}>
+      <span>{label}</span>
+      <span className="sm-loc">
+        {loc.project}/{loc.file}:{loc.line}
+      </span>
+    </button>
+  );
 }
 
 function selectionOf(hit: Hit): Selection {
@@ -219,6 +236,7 @@ export function ServiceMapView() {
 
   const visible = useMemo(() => (map ? new Set(visibleEdges(map, show).map(edgeId)) : new Set<string>()), [map, show]);
   const groups = useMemo(() => (map ? searchMap(map, deferredQuery) : []), [map, deferredQuery]);
+  const capped = groups.reduce((n, g) => n + g.hits.length, 0) === SEARCH_LIMIT;
   const detail = useMemo(() => (map && sel ? related(map, sel) : null), [map, sel]);
 
   // Built only when the map changes: the checkboxes, selection and search just toggle classes below,
@@ -228,14 +246,11 @@ export function ServiceMapView() {
     if (!map || !el) return;
     const ids = new Set(map.projects);
     map.edges.forEach((e) => [e.from, e.to].forEach((id) => ids.add(id)));
-    const ctx = document.createElement("canvas").getContext("2d")!;
-    const font = getComputedStyle(document.documentElement).getPropertyValue("--font-body").trim();
-    ctx.font = `12px ${font}`;
     const cy = cytoscape({
       container: el,
       elements: [
         ...[...ids].map((id) => ({
-          data: { id, label: nodeLabel(id), w: Math.ceil(ctx.measureText(nodeLabel(id)).width) + 2 },
+          data: { id, label: nodeLabel(id), w: 0 },
           classes: map.projects.includes(id) ? "" : "outside",
         })),
         ...map.edges.map((e) => ({
@@ -250,6 +265,7 @@ export function ServiceMapView() {
     });
     cyRef.current = cy;
     held.current = { view: false, nodes: false };
+    measure(cy);
     fit();
     cy.on("dragpan scrollzoom pinchzoom", () => void (held.current.view = true));
     cy.on("dragfree", () => void (held.current = { view: true, nodes: true }));
@@ -267,7 +283,11 @@ export function ServiceMapView() {
       if (!held.current.view) fit();
     });
     resize.observe(el);
-    const theme = new MutationObserver(() => cy.style(graphStyle()));
+    const theme = new MutationObserver(() => {
+      cy.style(graphStyle());
+      measure(cy);
+      if (!held.current.view) fit();
+    });
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     return () => {
       resize.disconnect();
@@ -384,12 +404,7 @@ export function ServiceMapView() {
                 .filter((r) => r.group === g)
                 .map((r, i) => (
                   <li key={i}>
-                    <button type="button" className="sm-row" onClick={() => void open(r.loc.project, r.loc.file, r.loc.line)}>
-                      <span>{r.label}</span>
-                      <span className="sm-loc">
-                        {r.loc.project}/{r.loc.file}:{r.loc.line}
-                      </span>
-                    </button>
+                    <DetailItem row={r} open={open} />
                   </li>
                 ))}
             </ul>
@@ -480,7 +495,9 @@ export function ServiceMapView() {
                   groups.length === 0 ? (
                     <p className="sm-muted">No matches.</p>
                   ) : (
-                    groups.map((g) => (
+                    <>
+                    {capped && <p className="sm-muted">Showing the first {SEARCH_LIMIT} matches. Type more to narrow them down.</p>}
+                    {groups.map((g) => (
                       <section key={g.project} aria-label={g.project}>
                         <h3>{g.project}</h3>
                         <ul className="sm-list">
@@ -499,7 +516,8 @@ export function ServiceMapView() {
                           ))}
                         </ul>
                       </section>
-                    ))
+                    ))}
+                    </>
                   )
                 ) : (
                   <section aria-label="Projects">

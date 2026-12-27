@@ -51,6 +51,12 @@ assert.ok(labels("/v1/internal/customer/8812").includes("GET /internal/customer/
 assert.ok(labels("/internal/customer/8812?x=1").includes("GET /internal/customer/:id"));
 assert.ok(!labels("/v1/orders/5").includes("POST /orders"));
 assert.ok(labels("/internal/customer").includes("GET /internal/customer/:id"));
+// a whole URL, or one with its method, as copied from a log
+assert.ok(labels("https://api.example.com/v1/internal/customer/8812?x=1").includes("GET /internal/customer/:id"));
+assert.ok(labels("GET /v1/internal/customer/8812").includes("GET /internal/customer/:id"));
+assert.ok(labels("http://localhost:3000/orders").includes("POST /orders"));
+assert.ok(!labels("DELETE /v1/internal/customer/8812").includes("GET /internal/customer/:id"));
+assert.ok(labels("post /orders").includes("POST /orders"));
 // params alone never match
 assert.deepEqual(labels("/a/b").filter((l) => l.includes("/")), []);
 
@@ -94,6 +100,23 @@ assert.deepEqual(r.rows, []);
 assert.deepEqual([...r.projects].sort(), ["customers", "web-dashboard"]);
 r = related(map, { kind: "edge", from: "web-dashboard", to: "orders", edgeKind: "http" });
 assert.deepEqual(r.rows.map((x) => x.label), ["POST /orders"]);
+
+// a project: what it calls and where to, and who calls it
+r = related(map, { kind: "project", name: "orders" });
+const by = (g) => r.rows.filter((x) => x.group === g).map((x) => x.label);
+assert.deepEqual(by("Endpoints"), ["POST /orders"]);
+assert.deepEqual(by("Calls"), ["GET /internal/customer/:p → customers"]);
+assert.deepEqual(by("Called by"), ["web-dashboard: POST /orders"]);
+assert.deepEqual(by("Publishes"), ["ORDER_PAID → customers", "TOPICS.ORDER_SHIPPED"]);
+r = related(map, { kind: "project", name: "customers" });
+assert.deepEqual(by("Subscribes"), ["ORDER_PAID, from orders"]);
+assert.deepEqual(by("Manual links"), ["web-dashboard → customers: n"]);
+assert.equal(r.rows.find((x) => x.group === "Manual links").loc, null);
+
+// an outside system with only a manual link: its neighbour stays lit
+r = related({ ...map, edges: [{ from: "orders", to: "external:Card vault", kind: "manual", count: 1, note: null }] }, { kind: "project", name: "external:Card vault" });
+assert.deepEqual([...r.projects].sort(), ["external:Card vault", "orders"]);
+assert.deepEqual(r.rows.map((x) => x.label), ["orders → Card vault"]);
 
 // outside systems: the calls that go to them
 const outside = {

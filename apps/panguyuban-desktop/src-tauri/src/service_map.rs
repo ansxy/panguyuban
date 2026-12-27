@@ -45,6 +45,8 @@ pub struct PatternRule {
     pub lang: Lang,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -54,6 +56,8 @@ pub struct ManualLink {
     pub to: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -212,6 +216,9 @@ pub struct Function {
 pub struct Extracted {
     pub root: String,
     pub scanned_at: i64,
+    // What the scan was made with: other patterns or ignored folders need a new one.
+    pub patterns: Vec<PatternRule>,
+    pub ignore: Vec<String>,
     pub projects: Vec<String>,
     pub endpoints: Vec<Endpoint>,
     pub calls: Vec<RawCall>,
@@ -315,7 +322,7 @@ struct Rule {
 fn builtins() -> Vec<(PatternRule, Filter)> {
     let mut v = Vec::new();
     let mut add = |kind, pattern: String, lang, method: Option<&str>, f| {
-        v.push((PatternRule { kind, pattern, lang, method: method.map(String::from) }, f));
+        v.push((PatternRule { kind, pattern, lang, method: method.map(String::from), extra: Default::default() }, f));
     };
     add(Kind::Prefix, "@Controller($PATH)".into(), Lang::Ts, None, Filter::None);
     for (dec, m) in [("Get", "GET"), ("Post", "POST"), ("Put", "PUT"), ("Patch", "PATCH"), ("Delete", "DELETE")] {
@@ -354,6 +361,10 @@ fn needle(pattern: &str) -> String {
 // The pattern for each file type of its language. TypeScript patterns also run on JavaScript, where
 // type syntax does not parse, so it is an error only when no file type takes the pattern.
 fn compile_all(rule: &PatternRule) -> Result<Vec<(usize, Vec<Pattern>)>, String> {
+    // `$PATH` alone fits every expression in every file.
+    if needle(&rule.pattern).is_empty() {
+        return Err("Add some plain code to the pattern, such as a function name".into());
+    }
     let mut out = Vec::new();
     let mut error = None;
     for &li in rule_langs(rule.lang) {
@@ -554,6 +565,10 @@ fn fn_name(n: &N) -> Option<String> {
 
 // String values of object literals and enums, under dotted names (`TOPICS.ORDER_PAID`).
 fn consts(v: &N, name: String, out: &mut Vec<(String, String)>) {
+    // Nobody names a topic this deep, and a crafted file could exhaust the stack.
+    if name.matches('.').count() > 20 {
+        return;
+    }
     let inner;
     let v = if matches!(&*v.kind(), "as_expression" | "satisfies_expression") {
         match v.child(0) {
@@ -596,6 +611,19 @@ struct Hit {
     method: String,
     // The topic, or the variable of a target.
     name: String,
+    // Where the path of a call ends.
+    path_end: usize,
+    // A target given as the `baseURL` setting of a call.
+    base: bool,
+}
+
+// `{ baseURL: process.env.X }`, or `base_url=os.environ["X"]` in Python.
+fn is_base_setting(n: &N) -> bool {
+    let setting = n.ancestors().find(|a| matches!(&*a.kind(), "pair" | "keyword_argument" | "keyed_element"));
+    setting.and_then(|p| p.child(0)).is_some_and(|k| {
+        let key = k.text().to_lowercase().replace('_', "");
+        key.trim_matches(['"', '\'']) == "baseurl"
+    })
 }
 
 // Endpoints and events keep the text as written, constants are resolved once every file is read.
@@ -690,10 +718,18 @@ fn scan_file(src: &str, li: usize, rules: &[Rule], project: &str, rel: &str) -> 
                     path,
                     method: method.to_uppercase(),
                     name,
+                    path_end: env.get_match("PATH").map_or(range.1, |x| x.range().end),
+                    base: r.kind == Kind::Target && is_base_setting(n),
                 });
             }
         }
     }
+    // A variable that comes after the path is data (a body, a header), not the server being called.
+    let data: Vec<(usize, usize)> =
+        hits.iter().filter(|h| h.kind == Kind::Call).map(|h| (h.path_end, h.range.1)).collect();
+    hits.retain(|t| {
+        t.kind != Kind::Target || t.user || t.base || !data.iter().any(|d| t.range.0 >= d.0 && t.range.1 <= d.1)
+    });
     let mut f = Facts::default();
     let loc = |h: &Hit| Loc { project: project.into(), file: rel.into(), line: h.line, function: h.func.clone() };
     for h in &hits {
@@ -808,7 +844,9 @@ fn by_loc(l: &Loc) -> (&str, &str, u32) {
 fn list_projects(root: &Path, mapping: &Mapping) -> Result<Vec<String>, String> {
     let is_project = |n: &String| {
         let dir = root.join(n);
-        !mapping.ignore.contains(n) && !dir.join(".git").is_file() && MANIFESTS.iter().any(|m| dir.join(m).is_file())
+        // `.git` is a file in worktrees (a copy of another project) and in submodules (a project of its own).
+        let worktree = std::fs::read_to_string(dir.join(".git")).is_ok_and(|t| t.contains("/worktrees/"));
+        !mapping.ignore.contains(n) && !worktree && MANIFESTS.iter().any(|m| dir.join(m).is_file())
     };
     let mut projects: Vec<String> = std::fs::read_dir(root)
         .map_err(|e| format!("Could not read '{}': {e}", root.display()))?
@@ -829,13 +867,15 @@ fn source_files(root: &Path, projects: &[String]) -> (Vec<(usize, PathBuf, usize
     let mut skipped_files = 0;
     let mut files = Vec::new();
     for (pi, name) in projects.iter().enumerate() {
-        // Hidden files are skipped by default, so `.env*` is never opened. The skipped folder
-        // names apply below the project folder only.
+        // Hidden files are skipped by default, but a `!.env.js` in .gitignore brings one back, so
+        // `.env*` is also refused by name. The skipped folder names apply below the project folder only.
         let walk = WalkBuilder::new(root.join(name))
             .require_git(false)
             .parents(false)
             .filter_entry(|e| {
-                e.depth() == 0 || !e.file_type().is_some_and(|t| t.is_dir()) || !skip_dir(&e.file_name().to_string_lossy())
+                let name = e.file_name().to_string_lossy();
+                e.depth() == 0
+                    || !name.starts_with(".env") && !(e.file_type().is_some_and(|t| t.is_dir()) && skip_dir(&name))
             })
             .build();
         for e in walk.flatten() {
@@ -937,6 +977,8 @@ pub fn extract(root: &Path, mapping: &Mapping) -> Result<Extracted, String> {
         scanned_at: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64),
+        patterns: mapping.patterns.clone(),
+        ignore: mapping.ignore.clone(),
         projects,
         endpoints,
         calls,
@@ -1014,7 +1056,8 @@ pub fn resolve(ex: &Extracted, mf: &MappingFile) -> ServiceMap {
             }
         }
     }
-    for l in &mf.mapping.links {
+    // An end left empty by hand draws nothing: the graph cannot hold a box without a name.
+    for l in mf.mapping.links.iter().filter(|l| !l.from.trim().is_empty() && !l.to.trim().is_empty()) {
         edges.insert((l.from.clone(), l.to.clone(), "manual"), (1, l.note.clone()));
     }
     ServiceMap {
@@ -1109,8 +1152,9 @@ pub fn write_cache(dir: &Path, root: &Path, ex: &Extracted) -> Result<(), String
 }
 
 // Missing, corrupt or written by an older version: all the same, scan again.
-pub fn read_cache(dir: &Path, root: &Path) -> Option<Extracted> {
-    serde_json::from_slice(&std::fs::read(cache_file(dir, root)).ok()?).ok()
+pub fn read_cache(dir: &Path, root: &Path, mapping: &Mapping) -> Option<Extracted> {
+    let ex: Extracted = serde_json::from_slice(&std::fs::read(cache_file(dir, root)).ok()?).ok()?;
+    (ex.patterns == mapping.patterns && ex.ignore == mapping.ignore).then_some(ex)
 }
 
 // The file must stay inside the project folder: only plain relative parts are allowed.
@@ -1161,7 +1205,7 @@ mod tests {
     }
 
     fn rule(kind: Kind, pattern: &str) -> PatternRule {
-        PatternRule { kind, pattern: pattern.into(), lang: Lang::Ts, method: None }
+        PatternRule { kind, pattern: pattern.into(), lang: Lang::Ts, method: None, extra: Default::default() }
     }
 
     #[test]
@@ -1176,7 +1220,7 @@ mod tests {
 
     #[test]
     fn go_optional_tail() {
-        let go = |p: &str| PatternRule { kind: Kind::Call, pattern: p.into(), lang: Lang::Go, method: None };
+        let go = |p: &str| PatternRule { kind: Kind::Call, pattern: p.into(), lang: Lang::Go, method: None, extra: Default::default() };
         let pats = compile(&go("client.Get($PATH, $$$)"), SupportLang::Go).unwrap();
         let src = "package main\nfunc f() {\n\tclient.Get(\"/a\")\n\tclient.Get(\"/a\", opts)\n}\n";
         let doc = SupportLang::Go.ast_grep(src);
@@ -1270,6 +1314,16 @@ mod tests {
         let again = load_mapping(&dir);
         assert_eq!(again.mapping.extra.get("team"), Some(&Value::String("a".into())));
         assert_eq!(again.mapping.ignore, vec!["x".to_string()]);
+        // Also inside a pattern and a link.
+        std::fs::write(
+            mapping_path(&dir),
+            r#"{"patterns":[{"kind":"call","match":"send($PATH)","comment":"our client"}],"links":[{"from":"a","to":"b","owner":"web"}]}"#,
+        )
+        .unwrap();
+        let f = load_mapping(&dir);
+        save_mapping(&dir, &f.mapping, f.hash.as_deref()).unwrap();
+        let text = std::fs::read_to_string(mapping_path(&dir)).unwrap();
+        assert!(text.contains("our client") && text.contains("owner"), "{text}");
     }
 
     #[test]
@@ -1296,7 +1350,7 @@ mod tests {
     }
 
     fn user(kind: Kind, pattern: &str, lang: Lang) -> PatternRule {
-        PatternRule { kind, pattern: pattern.into(), lang, method: None }
+        PatternRule { kind, pattern: pattern.into(), lang, method: None, extra: Default::default() }
     }
 
     fn spec_mapping() -> Mapping {
@@ -1356,7 +1410,7 @@ class OrderService {
             "class N extends Sub { constructor() { super({ topic: TOPICS.ORDER_PAID }); } }",
         )]);
         proj(&dir, "orders-copy", &[("src/order.ts", ORDERS_TS)]);
-        put(&dir, "orders-copy/.git", "gitdir: elsewhere");
+        put(&dir, "orders-copy/.git", "gitdir: /code/orders/.git/worktrees/orders-copy");
         dir
     }
 
@@ -1480,7 +1534,7 @@ class OrderService {
         assert!(m.edges.iter().all(|e| !e.to.contains("PAYMENTS") && !e.to.contains("Payments")));
         let m = with(&[("PAYMENTS_BASE_URL", "nowhere")], vec![]);
         assert_eq!(m.unmapped.len(), 1);
-        let link = ManualLink { from: "customers".into(), to: "orders".into(), note: Some("proxy".into()) };
+        let link = ManualLink { from: "customers".into(), to: "orders".into(), note: Some("proxy".into()), extra: Default::default() };
         let m = with(&[], vec![link]);
         assert!(m.edges.contains(&Edge {
             from: "customers".into(),
@@ -1697,23 +1751,103 @@ class B extends Client {
         assert_eq!(ex.calls.len(), 1);
     }
 
+    // A variable in the body or headers is data, not the server being called.
+    #[test]
+    fn variables_in_the_body_are_not_targets() {
+        let dir = tmp("bodyvars");
+        for p in ["orders", "customers"] {
+            proj(&dir, p, &[("a.ts", "export const x = 1;")]);
+        }
+        proj(&dir, "web-dashboard", &[
+            ("a.ts", "fetch('https://hooks.example.com/x', { body: JSON.stringify({ u: process.env.ORDERS_URL }) });"),
+            ("b.ts", "axios.post(gatewayUrl, { callbackUrl: process.env.ORDERS_URL + '/done' });"),
+            ("c.ts", "axios.get('/v1/list', { baseURL: process.env.ORDERS_URL });"),
+            ("d.ts", "fetch(process.env.CUSTOMERS_URL + '/v1/x', { headers: { origin: process.env.ORDERS_URL } });"),
+            ("e.ts", "class A extends C { constructor() { super(process.env.CUSTOMERS_URL); } go() { return this.call('/y', { back: process.env.ORDERS_URL }); } }"),
+            ("f.ts", "request(process.env.CUSTOMERS_URL, '/v1/z');"),
+        ]);
+        let m = Mapping {
+            patterns: vec![rule(Kind::Call, "this.call($PATH, $$$)"), rule(Kind::Call, "request($BASE, $PATH)")],
+            ..Default::default()
+        };
+        let ex = extract(&dir, &m).unwrap();
+        let got: Vec<_> = ex.calls.iter().map(|c| (c.loc.file.as_str(), c.target.as_str())).collect();
+        let want = [("c.ts", "ORDERS_URL"), ("d.ts", "CUSTOMERS_URL"), ("e.ts", "CUSTOMERS_URL"), ("f.ts", "CUSTOMERS_URL")];
+        assert_eq!(got, want);
+        assert_eq!(ex.unresolved_calls.get("web-dashboard"), Some(&2));
+    }
+
+    #[test]
+    fn env_files_are_never_read() {
+        let dir = tmp("envfiles");
+        proj(&dir, "orders", &[
+            (".gitignore", "!.env.js\n!.env.d/\n"),
+            (".env.js", "function secret() {}"),
+            (".env.d/a.js", "function secret() {}"),
+            ("a.js", "function open() {}"),
+        ]);
+        let ex = extract(&dir, &Mapping::default()).unwrap();
+        assert_eq!(ex.functions.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["open"]);
+    }
+
+    #[test]
+    fn deeply_nested_objects_are_cut_off() {
+        let dir = tmp("nested");
+        let deep = format!("const a = {}1{};\nconst T = {{ PAID: 'order-paid' }};", "{ b: ".repeat(5000), " }".repeat(5000));
+        proj(&dir, "orders", &[("a.js", &deep), ("b.js", "function open() {}")]);
+        assert_eq!(extract(&dir, &Mapping::default()).unwrap().functions.len(), 1);
+    }
+
+    // Git worktrees are copies of a project already listed; submodules are projects of their own.
+    #[test]
+    fn submodules_count_worktrees_do_not() {
+        let dir = tmp("gitfile");
+        proj(&dir, "orders", &[(".git", "gitdir: ../.git/modules/orders\n")]);
+        proj(&dir, "orders-copy", &[(".git", "gitdir: /code/orders/.git/worktrees/orders-copy\n")]);
+        assert_eq!(list_projects(&dir, &Mapping::default()).unwrap(), ["orders"]);
+    }
+
+    #[test]
+    fn pattern_needs_a_plain_word() {
+        let e = compile_all(&rule(Kind::Call, "$PATH")).unwrap_err();
+        assert_eq!(e, "Add some plain code to the pattern, such as a function name");
+        assert!(compile_all(&rule(Kind::Call, "$F($PATH)")).is_err());
+        assert!(compile_all(&rule(Kind::Call, "send($PATH)")).is_ok());
+    }
+
+    #[test]
+    fn links_without_an_end_are_skipped() {
+        let dir = tmp("emptylink");
+        proj(&dir, "orders", &[("a.ts", "export const x = 1;")]);
+        let link = |from: &str, to: &str| serde_json::from_value::<ManualLink>(serde_json::json!({ "from": from, "to": to })).unwrap();
+        let m = Mapping { links: vec![link("", "orders"), link("orders", " ")], ..Default::default() };
+        let ex = extract(&dir, &Mapping::default()).unwrap();
+        assert!(resolve(&ex, &file(m)).edges.is_empty());
+    }
+
     #[test]
     fn cache_round_trip() {
         let dir = tmp("cache");
         let root = Path::new("/work/a");
-        assert_eq!(read_cache(&dir, root), None);
+        let none = Mapping::default();
+        assert_eq!(read_cache(&dir, root, &none), None);
         proj(&dir, "orders", &[("a.ts", "fetch('/v1/x');")]);
         let ex = extract(&dir, &Mapping::default()).unwrap();
         write_cache(&dir, root, &ex).unwrap();
-        assert_eq!(read_cache(&dir, root), Some(ex.clone()));
-        assert_eq!(read_cache(&dir, Path::new("/work/b")), None);
+        assert_eq!(read_cache(&dir, root, &none), Some(ex.clone()));
+        assert_eq!(read_cache(&dir, Path::new("/work/b"), &none), None);
+        // Names and links apply to what was read; other patterns or ignored folders need a new scan.
+        let names = Mapping { names: [("A_URL".to_string(), "orders".to_string())].into(), ..Default::default() };
+        assert!(read_cache(&dir, root, &names).is_some());
+        assert_eq!(read_cache(&dir, root, &Mapping { patterns: vec![rule(Kind::Call, "send($PATH)")], ..Default::default() }), None);
+        assert_eq!(read_cache(&dir, root, &Mapping { ignore: vec!["orders".into()], ..Default::default() }), None);
         std::fs::write(cache_file(&dir, root), "{ not json").unwrap();
-        assert_eq!(read_cache(&dir, root), None);
+        assert_eq!(read_cache(&dir, root, &none), None);
         // A cache from an older version lacks fields: no cache, not an error.
         let mut old = serde_json::to_value(&ex).unwrap();
         old.as_object_mut().unwrap().remove("unresolvedEvents");
         std::fs::write(cache_file(&dir, root), old.to_string()).unwrap();
-        assert_eq!(read_cache(&dir, root), None);
+        assert_eq!(read_cache(&dir, root, &none), None);
     }
 
     #[test]

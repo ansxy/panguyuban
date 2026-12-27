@@ -1095,8 +1095,8 @@ async fn pick_local_path(kind: String) -> Result<Option<String>, String> {
 async fn service_map_load(root: String) -> Result<Option<service_map::ServiceMap>, String> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(root);
-        Ok(service_map::read_cache(&service_map::cache_dir(), &root)
-            .map(|ex| service_map::resolve(&ex, &service_map::load_mapping(&root))))
+        let mf = service_map::load_mapping(&root);
+        Ok(service_map::read_cache(&service_map::cache_dir(), &root, &mf.mapping).map(|ex| service_map::resolve(&ex, &mf)))
     })
     .await
     .map_err(|e| e.to_string())?

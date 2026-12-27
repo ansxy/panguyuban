@@ -127,6 +127,12 @@
   cursor: pointer;
   overflow-wrap: anywhere;
 }
+.sm-plain {
+  margin: 0;
+  padding: var(--space-xs);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
 .sm-row:hover {
   background: var(--color-paper-2);
 }
