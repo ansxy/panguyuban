@@ -151,3 +151,26 @@
   --color-error: #f7768e; --color-success: #9ece6a;
   --color-json-key: #7aa2f7; --color-json-string: #9ece6a; --color-json-number: #ff9e64; --color-json-bool: #bb9af7; --color-json-null: #f7768e; --color-json-punct: #565f89;
 }
+
+/* Old tube, easy on the eyes: near-neutral text and surfaces, soft phosphor green for accents only. */
+:root[data-theme="crt"] {
+  --color-paper: #151816; --color-paper-2: #1d211e; --color-paper-3: #101211;
+  --color-ink: #d9ddd3; --color-ink-2: #b9c0b5; --color-muted: #8f988d;
+  --color-rule: #2a302b; --color-rule-2: #434c45;
+  --color-accent: #8fc9a0; --color-accent-ink: #101a13; --color-accent-soft: #26382b; --color-focus: #b0dcbc;
+  --color-cool: #8fbfc4; --color-cool-soft: #22363a;
+  --color-ok: #8fc9a0; --color-ok-soft: #22352a; --color-bad: #e88a7d; --color-bad-soft: #3b2522; --color-error: #e88a7d; --color-success: #8fc9a0;
+  --color-attention: #e0b06a; --color-attention-soft: #3a2f1d; --color-attention-ink: #ecca97;
+  --color-json-key: #8fbfc4; --color-json-string: #8fc9a0; --color-json-number: #e0b06a; --color-json-bool: #c5b3dc; --color-json-null: #e88a7d; --color-json-punct: var(--color-muted);
+  --font-display: "JetBrains Mono", ui-monospace, monospace; --font-body: var(--font-display);
+  --font-outlier: "JetBrains Mono", ui-monospace, monospace;
+  --radius-card: 0; --radius-control: 0; --radius-pill: 0; --tracking-display: 0; --display-weight: 500;
+}
+:root[data-theme="crt"] :is(h1, h2) { text-shadow: 0 0 8px color-mix(in srgb, var(--color-accent) 35%, transparent); }
+/* Scanlines and vignette. Static on purpose: a flicker is a photosensitivity risk and repaints the whole window. */
+:root[data-theme="crt"] body::after {
+  content: ""; position: fixed; inset: 0; z-index: 2147483647; pointer-events: none;
+  background:
+    repeating-linear-gradient(to bottom, transparent 0 2px, rgb(0 0 0 / 0.08) 2px 3px),
+    radial-gradient(ellipse at center, transparent 70%, rgb(0 0 0 / 0.2) 100%);
+}
