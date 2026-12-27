@@ -23,7 +23,7 @@ export const MODE_STORAGE_KEY = "panguyuban.mode";
 export const ONBOARDED_STORAGE_KEY = "panguyuban.onboarded";
 export const OVERVIEW_WIDGETS_STORAGE_KEY = "panguyuban.overviewWidgets";
 
-const DEV_ONLY_FEATURES = new Set<FeatureKey>(["prs", "agents", "runtime", "requests", "memory"]);
+const DEV_ONLY_FEATURES = new Set<FeatureKey>(["prs", "agents", "runtime", "requests", "memory", "servicemap"]);
 
 export const OVERVIEW_WIDGETS: OverviewWidgetDef[] = [
   { key: "meetings", label: "Meetings & calendar", feature: "meetings" },
@@ -49,6 +49,7 @@ export function presetFeaturesForMode(mode: WorkspaceMode): Record<FeatureKey, b
     design: true,
     requests: isDev,
     memory: isDev,
+    servicemap: isDev,
     tools: true,
   };
 }

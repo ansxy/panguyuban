@@ -13,6 +13,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 agent-runtime = { path = "../../../crates/agent-runtime" }
+ast-grep-core = "0.51.4"
+ast-grep-language = { version = "0.51.4", default-features = false, features = ["tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-go", "tree-sitter-python"] }
 async-trait = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "5"
@@ -25,6 +27,7 @@ provider-openai = { path = "../../../crates/provider-openai" }
 provider-plane = { path = "../../../crates/provider-plane" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 flate2 = "1"
+ignore = "0.4"
 brotli = "9"
 rrule = "0.14"
 chrono-tz = "0.10"

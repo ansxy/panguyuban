@@ -22,6 +22,7 @@ mod provider;
 mod requests_store;
 mod roster;
 mod runtime;
+mod service_map;
 mod spaces;
 mod terminal;
 
@@ -1091,6 +1092,71 @@ async fn pick_local_path(kind: String) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
+async fn service_map_load(root: String) -> Result<Option<service_map::ServiceMap>, String> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(root);
+        let mf = service_map::load_mapping(&root);
+        Ok(service_map::read_cache(&service_map::cache_dir(), &root, &mf.mapping).map(|ex| service_map::resolve(&ex, &mf)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn service_map_scan(root: String) -> Result<service_map::ServiceMap, String> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(root);
+        let mf = service_map::load_mapping(&root);
+        let ex = service_map::extract(&root, &mf.mapping)?;
+        // A cache that cannot be written only costs a scan next time.
+        let _ = service_map::write_cache(&service_map::cache_dir(), &root, &ex);
+        Ok(service_map::resolve(&ex, &mf))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn service_map_mapping(root: String) -> Result<service_map::MappingFile, String> {
+    tokio::task::spawn_blocking(move || service_map::load_mapping(&PathBuf::from(root)))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn service_map_save_mapping(
+    root: String,
+    mapping: service_map::Mapping,
+    expected_hash: Option<String>,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        service_map::save_mapping(&PathBuf::from(root), &mapping, expected_hash.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn service_map_test_pattern(
+    root: String,
+    rule: service_map::PatternRule,
+) -> Result<service_map::PatternTest, String> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(root);
+        service_map::test_pattern(&root, &service_map::load_mapping(&root).mapping, &rule)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn service_map_open(root: String, project: String, file: String, line: u32) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || service_map::open_file(&PathBuf::from(root), &project, &file, line))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn folder_list(path: String) -> Result<Vec<spaces::DirEntry>, String> {
     tokio::task::spawn_blocking(move || spaces::list_dir(&path))
         .await
@@ -1301,6 +1367,12 @@ pub fn run() {
             term_open_target,
             space_status,
             folder_list,
+            service_map_load,
+            service_map_scan,
+            service_map_mapping,
+            service_map_save_mapping,
+            service_map_test_pattern,
+            service_map_open,
             folder_read_file,
             folder_changes,
             knowledge_list_docs,

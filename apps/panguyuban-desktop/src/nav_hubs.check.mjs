@@ -26,7 +26,7 @@ assert.deepEqual(
 );
 assert.deepEqual(
   devHubs.find((h) => h.key === "toolbox")?.tabs.map((t) => t.section),
-  ["runtime", "requests", "tools"]
+  ["runtime", "requests", "servicemap", "tools"]
 );
 
 // Non-developer mode hides Agents hub and collapses single-tab hubs to their leaf label.
@@ -51,6 +51,7 @@ const minimalFeatures = {
   design: false,
   runtime: false,
   requests: false,
+  servicemap: false,
   tools: false,
 };
 const minimalHubs = visibleHubs("developer", minimalFeatures);
@@ -74,6 +75,7 @@ assert.equal(hubForSection("builder"), "studio");
 assert.equal(hubForSection("design"), "studio");
 assert.equal(hubForSection("runtime"), "toolbox");
 assert.equal(hubForSection("requests"), "toolbox");
+assert.equal(hubForSection("servicemap"), "toolbox");
 assert.equal(hubForSection("tools"), "toolbox");
 assert.equal(hubForSection("terminal"), null);
 assert.equal(hubForSection("settings"), null);

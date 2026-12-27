@@ -22,6 +22,7 @@ assert.deepEqual(presetFeaturesForMode("developer"), {
   design: true,
   requests: true,
   memory: true,
+  servicemap: true,
   tools: true,
 });
 assert.deepEqual(presetFeaturesForMode("non-developer"), {
@@ -35,6 +36,7 @@ assert.deepEqual(presetFeaturesForMode("non-developer"), {
   design: true,
   requests: false,
   memory: false,
+  servicemap: false,
   tools: true,
 });
 
@@ -44,6 +46,8 @@ assert.equal(isFeatureAllowedInMode("agents", "non-developer"), false);
 assert.equal(isFeatureAllowedInMode("runtime", "non-developer"), false);
 assert.equal(isFeatureAllowedInMode("requests", "non-developer"), false);
 assert.equal(isFeatureAllowedInMode("memory", "non-developer"), false);
+assert.equal(isFeatureAllowedInMode("servicemap", "non-developer"), false);
+assert.equal(isFeatureAllowedInMode("servicemap", "developer"), true);
 assert.equal(isFeatureAllowedInMode("prototypes", "non-developer"), true);
 assert.equal(isFeatureAllowedInMode("tickets", "non-developer"), true);
 assert.equal(isFeatureAllowedInMode("tools", "non-developer"), true);

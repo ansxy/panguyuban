@@ -16,6 +16,7 @@ export const SPACE_VIEW_SECTIONS = new Set<SpaceViewSection>([
   "design",
   "requests",
   "memory",
+  "servicemap",
   "tools",
 ]);
 

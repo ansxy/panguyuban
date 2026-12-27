@@ -7,6 +7,7 @@ export const THEMES = [
   { value: "gruvbox", label: "Gruvbox" },
   { value: "nord", label: "Nord" },
   { value: "tokyo-night", label: "Tokyo Night" },
+  { value: "crt", label: "CRT" },
 ];
 
 const KEY = "panguyuban.theme";
